@@ -19,6 +19,9 @@ import InterviewPrep from "./components/pages/InterviewPrep";
 import InterviewPrepAdvanced from "./components/pages/InterviewPrepAdvanced";
 import PremiumJobs from "./components/PremiumJobs";
 import ResumeBuilder from "./components/ResumeBuilder";
+import CareeroAI from "./components/CareeroAI";
+import MockInterview from "./components/MockInterview";
+import PageFlowNav from "./components/PageFlowNav";
 
 function App() {
   return (
@@ -47,6 +50,7 @@ function App() {
         <Route path="/interview-prep-advanced" element={<InterviewPrepAdvanced />} />
         <Route path="/premium-jobs" element={<PremiumJobs />} />
         <Route path="/resume-builder" element={<ResumeBuilder />} />
+        <Route path="/mock-interview" element={<MockInterview />} />
 
         <Route path="/admin" element={<Admin />} />
 
@@ -60,6 +64,12 @@ function App() {
           }
         />
       </Routes>
+
+      {/* Connected Previous / Next / Related Page Navigation across all pages */}
+      <PageFlowNav />
+
+      {/* Floating CareeroAI Assistant across all pages */}
+      <CareeroAI />
     </>
   );
 }

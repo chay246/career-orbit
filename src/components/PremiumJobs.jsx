@@ -1,43 +1,58 @@
 import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import axios from "axios";
-import JobCard from "./Jobcard";
+import JobCard from "./JobCard";
+import { API } from "../config/api";
+const COURSE_ID = "premium-jobs";
 
-const API = "http://localhost:5000/api";
+function authConfig() {
+  const token = localStorage.getItem("hirehub_token");
+  return token ? { headers: { Authorization: `Bearer ${token}` } } : {};
+}
 
 export default function PremiumJobs() {
   const [jobs, setJobs] = useState([]);
+  const [lockedCount, setLockedCount] = useState(0);
   const [loading, setLoading] = useState(true);
   const [paying, setPaying] = useState(false);
   const [subscribed, setSubscribed] = useState(false);
+  const [loggedIn, setLoggedIn] = useState(
+    Boolean(localStorage.getItem("hirehub_token"))
+  );
   const [message, setMessage] = useState("");
 
+  const loadData = async () => {
+    setLoading(true);
+    try {
+      const config = authConfig();
+
+      const [accessResponse, jobsResponse] = await Promise.all([
+        axios.get(`${API}/subscription/status`, config).catch(() => ({
+          data: { active: false, loggedIn: false },
+        })),
+        axios.get(`${API}/premium-jobs`, config).catch(() => ({
+          data: { locked: true, count: 0, jobs: [] },
+        })),
+      ]);
+
+      const active = accessResponse.data.active === true;
+      setSubscribed(active);
+      setLoggedIn(
+        accessResponse.data.loggedIn === true ||
+          Boolean(localStorage.getItem("hirehub_token"))
+      );
+      setJobs(Array.isArray(jobsResponse.data.jobs) ? jobsResponse.data.jobs : []);
+      setLockedCount(Number(jobsResponse.data.count || 0));
+    } catch (error) {
+      setMessage("Access load nahi hua. Backend server check karo.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
   useEffect(() => {
-    const loadData = async () => {
-      try {
-        const [jobsResponse, subscriptionResponse] = await Promise.all([
-          axios.get(`${API}/jobs`),
-          axios.get(`${API}/subscription/status`).catch(() => ({
-            data: { active: false },
-          })),
-        ]);
-
-        setJobs(jobsResponse.data.jobs || []);
-        setSubscribed(subscriptionResponse.data.active === true);
-      } catch (error) {
-        setMessage("Jobs load nahi hui. Backend server check karo.");
-      } finally {
-        setLoading(false);
-      }
-    };
-
     loadData();
   }, []);
-
-  const premiumList = jobs.filter(
-    (job) =>
-      job.salary?.toUpperCase().includes("LPA") ||
-      job.type?.toLowerCase() === "full-time"
-  );
 
   const loadRazorpay = () =>
     new Promise((resolve) => {
@@ -53,80 +68,132 @@ export default function PremiumJobs() {
       document.body.appendChild(script);
     });
 
-  const handleSubscribe = async () => {
+  const handlePay = async () => {
+    if (!localStorage.getItem("hirehub_token")) {
+      setMessage("Premium channel unlock karne ke liye pehle login karo.");
+      return;
+    }
+
+    setPaying(true);
+    setMessage("");
+
+    let checkoutOpened = false;
+
     try {
-      setPaying(true);
-      setMessage("");
+      const config = authConfig();
+      const orderResponse = await axios.post(
+        `${API}/payment/create-order`,
+        { courseId: COURSE_ID },
+        config
+      );
 
-      const loaded = await loadRazorpay();
-
-      if (!loaded) {
-        setMessage("Payment checkout load nahi hua. Dobara try karo.");
+      if (orderResponse.data.alreadyOwned) {
+        setSubscribed(true);
+        setMessage("Aapka premium access pehle se active hai.");
+        await loadData();
         return;
       }
 
-      // Backend securely creates the ₹10 payment order.
-      const orderResponse = await axios.post(
-        `${API}/payment/create-order`,
-        { amount: 10 }
-      );
-
       const order = orderResponse.data;
+      if (!order.order_id || !order.key) {
+        throw new Error("Razorpay order create nahi hua.");
+      }
+
+      const loaded = await loadRazorpay();
+      if (!loaded || !window.Razorpay) {
+        setMessage(
+          "Razorpay checkout load nahi hua. Internet check karke dobara try karo."
+        );
+        return;
+      }
+
+      let name = "Student";
+      let email = "student@careerorbit.com";
+      try {
+        const stored = localStorage.getItem("hirehub_user");
+        if (stored) {
+          const user = JSON.parse(stored);
+          name = user.name || name;
+          const contact = user.contact || user.email || "";
+          if (contact.includes("@")) email = contact;
+        }
+      } catch {
+        // use defaults
+      }
 
       const options = {
-        key: order.key,
+        key: order.key || order.key_id,
         amount: order.amount,
         currency: order.currency || "INR",
-        name: "HireHub Premium",
+        name: "CareerOrbit",
         description: "Premium Jobs Subscription",
-        order_id: order.id,
-
+        order_id: order.order_id,
+        prefill: { name, email },
+        notes: {
+          courseId: COURSE_ID,
+          platform: "CareerOrbit",
+        },
+        theme: { color: "#6c5ce7" },
+        modal: {
+          ondismiss: () => {
+            setPaying(false);
+            setMessage(
+              "Payment window band ho gaya. Payment complete hone par hi channel unlock hoga."
+            );
+          },
+        },
         handler: async (response) => {
           try {
-            // Backend verifies Razorpay's payment signature.
             const verifyResponse = await axios.post(
               `${API}/payment/verify`,
               {
+                courseId: COURSE_ID,
                 razorpay_order_id: response.razorpay_order_id,
                 razorpay_payment_id: response.razorpay_payment_id,
                 razorpay_signature: response.razorpay_signature,
-              }
+              },
+              config
             );
 
             if (verifyResponse.data.verified === true) {
+              if (verifyResponse.data.token) {
+                localStorage.setItem("hirehub_token", verifyResponse.data.token);
+              }
               setSubscribed(true);
-              setMessage("Payment successful! Premium jobs unlocked.");
+              setMessage("Payment verified ✅ Premium channel unlocked.");
+              await loadData();
             } else {
-              setMessage("Payment verify nahi ho payi. Support se contact karo.");
+              setMessage(
+                verifyResponse.data.message ||
+                  "Payment verify nahi hua. Support se contact karo."
+              );
             }
-          } catch {
+          } catch (error) {
             setMessage(
-              "Payment verification pending hai. Status backend par check karo."
+              error.response?.data?.message ||
+                "Payment verify nahi hua. Support se contact karo."
             );
+          } finally {
+            setPaying(false);
           }
         },
-
-        modal: {
-          ondismiss: () => setMessage("Payment cancel kar di gayi."),
-        },
-
-        theme: { color: "#6c5ce7" },
       };
 
-      const checkout = new window.Razorpay(options);
-
-      checkout.on("payment.failed", () => {
-        setMessage("Payment failed. Dobara try kar sakte ho.");
+      const razorpay = new window.Razorpay(options);
+      razorpay.on("payment.failed", (result) => {
+        setPaying(false);
+        setMessage(result.error?.description || "Payment failed. Dobara try karo.");
       });
-
-      checkout.open();
+      razorpay.open();
+      checkoutOpened = true;
     } catch (error) {
       setMessage(
         error.response?.data?.message ||
+          error.message ||
           "Payment start nahi hui. Backend payment routes check karo."
       );
     } finally {
-      setPaying(false);
+      if (!checkoutOpened) setPaying(false);
     }
   };
 
@@ -147,13 +214,28 @@ export default function PremiumJobs() {
         <p className="eyebrow" style={{ color: "#764ba2" }}>
           ⭐ VIP RECRUITER CHANNEL
         </p>
-
         <h2>Verified Premium Opportunities</h2>
-
         <p>
           Subscribe to unlock premium job opportunities and view their details.
         </p>
       </div>
+
+      {subscribed && (
+        <div
+          role="status"
+          style={{
+            marginTop: "20px",
+            padding: "12px 18px",
+            borderRadius: "10px",
+            border: "1px solid #10b981",
+            background: "#ecfdf5",
+            color: "#065f46",
+            fontWeight: "700",
+          }}
+        >
+          ✅ Channel access unlocked. Sab premium jobs ab visible hain.
+        </div>
+      )}
 
       {!subscribed && (
         <div
@@ -166,49 +248,71 @@ export default function PremiumJobs() {
             textAlign: "center",
           }}
         >
-          <h2>🔒 Unlock Premium Jobs</h2>
+          <h2>🔒 Unlock Premium Channel</h2>
           <p>Get access to all available premium job listings.</p>
 
           <h1 style={{ color: "#6c5ce7", margin: "12px 0" }}>₹10</h1>
-          <p>Subscription payment required to unlock.</p>
+          <p>One-time payment to unlock premium jobs forever.</p>
 
-          <button
-            onClick={handleSubscribe}
-            disabled={paying}
-            style={{
-              background: "#6c5ce7",
-              color: "white",
-              border: "none",
-              borderRadius: "8px",
-              padding: "12px 24px",
-              cursor: paying ? "wait" : "pointer",
-              fontWeight: "bold",
-            }}
-          >
-            {paying ? "Processing..." : "Unlock for ₹10"}
-          </button>
+          {!loggedIn ? (
+            <div style={{ marginTop: "20px" }}>
+              <p style={{ color: "#b91c1c", fontWeight: "600" }}>
+                Pehle login karo, phir payment karke channel unlock karo.
+              </p>
+              <Link
+                to="/login"
+                style={{
+                  display: "inline-block",
+                  marginTop: "10px",
+                  padding: "12px 24px",
+                  borderRadius: "8px",
+                  background: "#6c5ce7",
+                  color: "#fff",
+                  fontWeight: "700",
+                  textDecoration: "none",
+                }}
+              >
+                Go to Login
+              </Link>
+            </div>
+          ) : (
+            <button
+              onClick={handlePay}
+              disabled={paying}
+              style={{
+                background: "#6c5ce7",
+                color: "white",
+                border: "none",
+                borderRadius: "8px",
+                padding: "14px 32px",
+                fontWeight: "bold",
+                cursor: paying ? "wait" : "pointer",
+                marginTop: "20px",
+              }}
+            >
+              {paying ? "Opening Razorpay..." : "Pay ₹10 & Unlock Channel"}
+            </button>
+          )}
+
+          {message && (
+            <p role="status" style={{ marginTop: "16px" }}>
+              {message}
+            </p>
+          )}
         </div>
-      )}
-
-      {message && (
-        <p role="status" style={{ marginTop: "16px" }}>
-          {message}
-        </p>
       )}
 
       <div className="job-grid" style={{ marginTop: "2rem" }}>
         {subscribed ? (
-          premiumList.length ? (
-            premiumList.map((job) => (
-              <JobCard key={job._id || job.id} job={job} />
-            ))
+          jobs.length ? (
+            jobs.map((job) => <JobCard key={job._id || job.id} job={job} />)
           ) : (
-            <p>No premium jobs currently available.</p>
+            <p>Abhi koi premium job available nahi hai.</p>
           )
         ) : (
-          premiumList.map((job) => (
+          Array.from({ length: Math.min(lockedCount, 3) }).map((_, index) => (
             <div
-              key={job._id || job.id}
+              key={index}
               style={{
                 padding: "22px",
                 border: "1px solid #e5e7eb",

@@ -1,8 +1,7 @@
 
 import { useEffect, useState } from "react";
 import axios from "axios";
-
-const API = "http://localhost:5000/api";
+import { API } from "../config/api";
 
 function Applicants() {
   const [applications, setApplications] = useState([]);

@@ -1,8 +1,7 @@
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { useEffect, useState } from "react";
 import axios from "axios";
-
-const API = "http://localhost:5000/api";
+import { API } from "../config/api";
 
 function JobDetails() {
   const { id } = useParams();

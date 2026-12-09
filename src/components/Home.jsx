@@ -1,6 +1,79 @@
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
+import { useState, useEffect } from "react";
+import axios from "axios";
+import { API } from "../config/api";
 
 function Home() {
+  const navigate = useNavigate();
+  const [user, setUser] = useState(() => {
+    try {
+      return JSON.parse(localStorage.getItem("hirehub_user") || "null");
+    } catch {
+      return null;
+    }
+  });
+  const [token, setToken] = useState(() => localStorage.getItem("hirehub_token"));
+  const [suggestedJobs, setSuggestedJobs] = useState([]);
+  const [jobsLoading, setJobsLoading] = useState(false);
+  const [profile, setProfile] = useState(null);
+
+  useEffect(() => {
+    const storedUser = localStorage.getItem("hirehub_user");
+    const storedToken = localStorage.getItem("hirehub_token");
+    setUser(storedUser ? JSON.parse(storedUser) : null);
+    setToken(storedToken);
+  }, []);
+
+  useEffect(() => {
+    const storedProfile = localStorage.getItem("hirehub_profile");
+    setProfile(storedProfile ? JSON.parse(storedProfile) : null);
+  }, []);
+
+  const loadSuggestedJobs = async () => {
+    if (!token) return;
+    setJobsLoading(true);
+    try {
+      const res = await axios.get(`${API}/jobs`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const allJobs = res.data.jobs || [];
+
+      const userSkills = profile
+        ? (profile.skills || "").split(",").map((s) => s.trim()).filter(Boolean)
+        : [];
+
+      let filtered = allJobs;
+      if (userSkills.length > 0) {
+        filtered = allJobs.filter((job) => {
+          const jobSkills = (job.skills || []).map((s) => s.toLowerCase());
+          return userSkills.some((s) => jobSkills.includes(s.toLowerCase()));
+        });
+      }
+
+      setSuggestedJobs(filtered.slice(0, 6));
+    } catch (err) {
+      console.error("Suggested jobs error:", err.message);
+    } finally {
+      setJobsLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadSuggestedJobs();
+  }, [token, profile]);
+
+  const handleGetStarted = () => {
+    if (!token || !user) {
+      navigate("/register");
+      return;
+    }
+    if (!profile) {
+      navigate("/onboarding");
+      return;
+    }
+    navigate("/jobs");
+  };
+
   const companies = ["NovaTech", "CodeCraft", "PixelWorks", "DataLoop"];
 
   return (
@@ -23,13 +96,22 @@ function Home() {
           </p>
 
           <div className="hero-actions">
-            <Link className="primary hero-primary" to="/jobs">
-              Find My Next Role <span>↗</span>
-            </Link>
+            <button
+              className="primary hero-primary"
+              onClick={handleGetStarted}
+            >
+              Start with CareerOrbit <span>↗</span>
+            </button>
 
-            <Link className="hero-text-link" to="/register">
-              Build my profile →
-            </Link>
+            {token && user ? (
+              <Link className="hero-text-link" to="/dashboard">
+                Go to Dashboard →
+              </Link>
+            ) : (
+              <Link className="hero-text-link" to="/login">
+                Already have an account? Sign in →
+              </Link>
+            )}
           </div>
 
           <div className="hero-proof">
@@ -97,27 +179,171 @@ function Home() {
         </div>
       </section>
 
-      <section className="intent-bar">
-        <div>
-          <span className="intent-icon">⌕</span>
-          <div>
-            <small>LOOKING FOR</small>
-            <b>Internships & full-time roles</b>
+      {!token && (
+        <section className="intent-bar" style={{ marginTop: "40px", textAlign: "center" }}>
+          <div
+            style={{
+              maxWidth: "600px",
+              margin: "0 auto",
+              padding: "32px",
+              borderRadius: "16px",
+              background: "linear-gradient(135deg, #f3e7e9, #e3eeff)",
+            }}
+          >
+            <h2 style={{ margin: "0 0 12px", color: "#764ba2" }}>Get Started in 30 Seconds</h2>
+            <p style={{ color: "#4a5568", margin: "0 0 20px" }}>
+              Create your account, add your resume details, and get job
+              suggestions matched to your skills.
+            </p>
+            <button
+              onClick={() => navigate("/register")}
+              className="primary intent-btn"
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "8px",
+              }}
+            >
+              Create Account <span>→</span>
+            </button>
           </div>
-        </div>
+        </section>
+      )}
 
-        <div>
-          <span className="intent-icon">⌖</span>
-          <div>
-            <small>WHERE</small>
-            <b>Remote · India · Anywhere</b>
+      {token && user && !profile && (
+        <section className="intent-bar" style={{ marginTop: "40px", textAlign: "center" }}>
+          <div
+            style={{
+              maxWidth: "600px",
+              margin: "0 auto",
+              padding: "32px",
+              borderRadius: "16px",
+              background: "linear-gradient(135deg, #e3eeff, #f3e7e9)",
+            }}
+          >
+            <h2 style={{ margin: "0 0 12px", color: "#2c5282" }}>Complete Your Profile</h2>
+            <p style={{ color: "#4a5568", margin: "0 0 20px" }}>
+              Hi {user.name}! Add your education, skills, projects and resume
+              so we can suggest the best jobs for you.
+            </p>
+            <button
+              onClick={() => navigate("/onboarding")}
+              className="primary intent-btn"
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "8px",
+              }}
+            >
+              Fill Resume Details <span>→</span>
+            </button>
           </div>
-        </div>
+        </section>
+      )}
 
-        <Link className="primary intent-btn" to="/jobs">
-          Explore opportunities
-        </Link>
-      </section>
+      {token && user && profile && (
+        <section className="intent-bar" style={{ marginTop: "40px" }}>
+          <div style={{ maxWidth: "1200px", margin: "0 auto", padding: "0 20px" }}>
+            <h2 style={{ marginBottom: "16px", color: "#1a202c" }}>
+              🎯 Jobs Suggested for You
+            </h2>
+            <p style={{ color: "#4a5568", marginBottom: "20px" }}>
+              Based on your profile skills:{" "}
+              <strong style={{ color: "#2c5282" }}>
+                {(profile.skills || "").split(",").map((s) => s.trim()).filter(Boolean).join(", ") || "Add skills in your profile"}
+              </strong>
+            </p>
+
+            {jobsLoading ? (
+              <p>Loading suggested jobs...</p>
+            ) : suggestedJobs.length > 0 ? (
+              <div className="job-grid" style={{ marginTop: "1rem" }}>
+                {suggestedJobs.map((job) => (
+                  <div
+                    key={job.id || job._id}
+                    style={{
+                      padding: "20px",
+                      border: "1px solid #e2e8f0",
+                      borderRadius: "12px",
+                      background: "#fff",
+                      marginBottom: "12px",
+                    }}
+                  >
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
+                      <div>
+                        <h3 style={{ margin: "0 0 6px", color: "#1a202c" }}>{job.title}</h3>
+                        <p style={{ margin: "0 0 4px", color: "#4a5568", fontSize: "14px" }}>
+                          {job.company} • {job.location}
+                        </p>
+                        <p style={{ margin: "0 0 8px", color: "#718096", fontSize: "13px" }}>
+                          {job.salary || "Competitive"}
+                        </p>
+                        {job.skills && Array.isArray(job.skills) && job.skills.length > 0 && (
+                          <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+                            {job.skills.slice(0, 4).map((skill) => (
+                              <span
+                                key={skill}
+                                style={{
+                                  fontSize: "11px",
+                                  padding: "4px 8px",
+                                  background: "#e6fffa",
+                                  color: "#0c7489",
+                                  borderRadius: "4px",
+                                  border: "1px solid #b2f5ea",
+                                }}
+                              >
+                                {skill}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                      <Link
+                        to={`/jobs/${job.id || job._id}`}
+                        style={{
+                          background: "#2c5282",
+                          color: "white",
+                          border: "none",
+                          padding: "8px 16px",
+                          borderRadius: "6px",
+                          textDecoration: "none",
+                          fontSize: "13px",
+                          fontWeight: "600",
+                        }}
+                      >
+                        View Details
+                      </Link>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div
+                style={{
+                  textAlign: "center",
+                  padding: "40px",
+                  color: "#718096",
+                }}
+              >
+                <p>No matching jobs found. Update your skills in your profile to see more suggestions.</p>
+                <button
+                  onClick={() => navigate("/onboarding")}
+                  style={{
+                    background: "#2c5282",
+                    color: "white",
+                    border: "none",
+                    padding: "10px 20px",
+                    borderRadius: "6px",
+                    cursor: "pointer",
+                  }}
+                >
+                  Update Profile
+                </button>
+              </div>
+            )}
+          </div>
+        </section>
+      )}
 
       <section className="unique-section">
         <div className="section-heading">
@@ -194,9 +420,9 @@ function Home() {
           <h2>Stop applying blindly.</h2>
           <p>Build your profile. Understand your fit. Apply smarter.</p>
         </div>
-        <Link className="primary cta-button" to="/register">
+        <button className="primary cta-button" onClick={handleGetStarted}>
           Start with Careerorbit ↗
-        </Link>
+        </button>
       </section>
       <section className="interview-banner">
       <div className="interview-banner-content">
@@ -224,11 +450,6 @@ function Home() {
   
     </>
   );
- 
-
-
-
-
 }
 
 export default Home;

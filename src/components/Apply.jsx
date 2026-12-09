@@ -1,8 +1,7 @@
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { useEffect, useState } from "react";
 import axios from "axios";
-
-const API = "http://localhost:5000/api";
+import { API } from "../config/api";
 
 function Apply() {
   const { id } = useParams();
@@ -70,49 +69,6 @@ function Apply() {
   }
 
   const jobId = job._id || job.id;
-  
-async function submitApplication(jobId, resumeFile) {
-  const token = localStorage.getItem("hirehub_token");
-
-  if (!token) {
-    alert("Please log in before applying.");
-    return;
-  }
-
-  if (!resumeFile) {
-    alert("Please select your CV / Resume.");
-    return;
-  }
-
-  const formData = new FormData();
-
-  formData.append("jobId", String(jobId));
-  formData.append("cv", resumeFile);
-
-  try {
-    const response = await fetch(
-      "http://localhost:5000/api/applications",
-      {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${token}`,
-        },
-        body: formData,
-      }
-    );
-
-    const data = await response.json();
-
-    if (!response.ok) {
-      throw new Error(data.message || "Application failed");
-    }
-
-    alert("Application submitted successfully!");
-  } catch (error) {
-    alert(error.message);
-  }
-}
-
 
   const submit = async (e) => {
     e.preventDefault();
@@ -137,8 +93,12 @@ async function submitApplication(jobId, resumeFile) {
         data.append(key, value);
       });
 
-      data.append("jobId", jobId);
+      data.append("jobId", String(jobId));
       data.append("jobTitle", job.title);
+      data.append("company", job.company || "");
+      data.append("location", job.location || "");
+      data.append("salary", job.salary || "");
+      data.append("type", job.type || "");
       data.append("cv", cv);
 
       const response = await axios.post(`${API}/applications`, data, {

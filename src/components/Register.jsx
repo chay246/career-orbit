@@ -1,8 +1,7 @@
 import { Link, useNavigate } from "react-router-dom";
 import { useState } from "react";
 import axios from "axios";
-
-const API = "http://localhost:5000/api";
+import { API } from "../config/api";
 
 function Register() {
   const [step, setStep] = useState("details");
@@ -62,6 +61,7 @@ function Register() {
 
       localStorage.setItem("hirehub_token", data.token);
       localStorage.setItem("hirehub_user", JSON.stringify(data.user));
+      window.dispatchEvent(new Event("authChange"));
 
       if (data.user.role === "recruiter") {
         nav("/recruiter");

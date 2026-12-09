@@ -1,9 +1,7 @@
 
 import { useState } from "react";
 import axios from "axios";
-
-
-const API = "http://localhost:5000/api";
+import { API } from "../config/api";
 const RECRUITER_CODE = "HIREHUB2026";
 
 const initialForm = {
@@ -71,6 +69,7 @@ function PostJob() {
         {
           headers: {
             Authorization: `Bearer ${token}`,
+            "x-recruiter-code": RECRUITER_CODE,
           },
         }
       );

@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
 import axios from "axios";
-import PaymentModal from "../PaymentModal";
+import RazorpayCheckout from "../RazorpayCheckout";
+import QrPaymentModal from "../QrPaymentModal";
 import { courseNotesData } from "../../data/courseNotesData";
-
-const API = "http://localhost:5000/api";
+import { API } from "../../config/api";
 
 const advancedCourses = [
   {
@@ -106,6 +106,7 @@ const advancedCourses = [
 export default function InterviewPrepAdvanced() {
   const [selectedCourse, setSelectedCourse] = useState(null);
   const [paymentCourse, setPaymentCourse] = useState(null);
+  const [qrPaymentCourse, setQrPaymentCourse] = useState(null);
   const [unlockedCourses, setUnlockedCourses] = useState([]);
   const [unlockedViewTab, setUnlockedViewTab] = useState("videos"); // videos | notes | interview | strategy
   const [activeVideoIndex, setActiveVideoIndex] = useState(0);
@@ -160,18 +161,7 @@ export default function InterviewPrepAdvanced() {
           }
         }
 
-        // 3. LocalStorage Backup
-        try {
-          const cached = JSON.parse(
-            localStorage.getItem("hirehub_unlocked_courses") || "[]"
-          );
-          if (Array.isArray(cached)) {
-            loadedIds = [...loadedIds, ...cached];
-          }
-        } catch {
-          // ignore
-        }
-
+        // Access comes only from the backend purchase records.
         const unique = [...new Set(loadedIds)];
         setUnlockedCourses(unique);
       } catch (error) {
@@ -183,6 +173,19 @@ export default function InterviewPrepAdvanced() {
 
     loadAccess();
   }, []);
+
+  const unlockCourse = (course) => {
+    if (!course) return;
+    setUnlockedCourses((prev) =>
+      prev.includes(course.id) ? prev : [...prev, course.id]
+    );
+    setMessage(
+      `🎉 ${course.title} unlocked successfully! Lifetime access is now active.`
+    );
+    setSelectedCourse(course);
+    setUnlockedViewTab("videos");
+    setActiveVideoIndex(0);
+  };
 
   return (
     <section className="advanced-courses">
@@ -271,7 +274,17 @@ export default function InterviewPrepAdvanced() {
                       setMessage("");
                     }}
                   >
-                    ⚡ Unlock Now (₹{course.price})
+                    ⚡ Card / Razorpay (₹{course.price})
+                  </button>
+                  <button
+                    className="course-action qr-unlock-btn"
+                    onClick={() => {
+                      setSelectedCourse(null);
+                      setQrPaymentCourse(course);
+                      setMessage("");
+                    }}
+                  >
+                    📱 UPI QR (₹{course.price})
                   </button>
                 </div>
               )}
@@ -531,19 +544,31 @@ export default function InterviewPrepAdvanced() {
                     <strong>₹{selectedCourse.price}</strong>
                   </div>
 
-                  <button
-                    className="course-action"
-                    onClick={() => {
-                      const c = selectedCourse;
-                      setSelectedCourse(null);
-                      setPaymentCourse(c);
-                    }}
-                  >
-                    ⚡ Pay ₹{selectedCourse.price} & Unlock Course Now
-                  </button>
+                  <div className="course-payment-choices">
+                    <button
+                      className="course-action"
+                      onClick={() => {
+                        const c = selectedCourse;
+                        setSelectedCourse(null);
+                        setPaymentCourse(c);
+                      }}
+                    >
+                      ⚡ Pay by Card / Razorpay
+                    </button>
+                    <button
+                      className="course-action qr-unlock-btn"
+                      onClick={() => {
+                        const c = selectedCourse;
+                        setSelectedCourse(null);
+                        setQrPaymentCourse(c);
+                      }}
+                    >
+                      📱 Pay by UPI QR (UTR verify)
+                    </button>
+                  </div>
 
                   <small>
-                    Testing Mode Active: Only ₹{selectedCourse.price} required to unlock and test payment gateway. Access will be tied to your email permanently.
+                    Card payment unlocks instantly. UPI QR is verified by admin after you submit the UTR/screenshot. Access is tied to your email permanently.
                   </small>
                 </div>
               </>
@@ -552,24 +577,26 @@ export default function InterviewPrepAdvanced() {
         </div>
       )}
 
-      {/* MULTI-METHOD PAYMENT CHECKOUT MODAL */}
+      {/* RAZORPAY PAYMENT CHECKOUT MODAL */}
       {paymentCourse && (
-        <PaymentModal
+        <RazorpayCheckout
           course={paymentCourse}
           onClose={() => setPaymentCourse(null)}
-          onSuccess={(unlockedCourseId) => {
-            setUnlockedCourses((prev) =>
-              prev.includes(unlockedCourseId)
-                ? prev
-                : [...prev, unlockedCourseId]
-            );
-            setMessage(
-              `🎉 ${paymentCourse.title} unlocked successfully! Lifetime access is now active.`
-            );
-            // Open the course dashboard immediately with videos active!
-            setSelectedCourse(paymentCourse);
-            setUnlockedViewTab("videos");
-            setActiveVideoIndex(0);
+          onSuccess={() => {
+            setPaymentCourse(null);
+            unlockCourse(paymentCourse);
+          }}
+        />
+      )}
+
+      {/* UPI QR PAYMENT + ADMIN VERIFICATION MODAL */}
+      {qrPaymentCourse && (
+        <QrPaymentModal
+          course={qrPaymentCourse}
+          onClose={() => setQrPaymentCourse(null)}
+          onSuccess={() => {
+            setQrPaymentCourse(null);
+            unlockCourse(qrPaymentCourse);
           }}
         />
       )}
