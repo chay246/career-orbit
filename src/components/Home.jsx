@@ -3,6 +3,29 @@ import { useState, useEffect } from "react";
 import axios from "axios";
 import { API } from "../config/api";
 
+const FAQ_ITEMS = [
+  {
+    question: "How do I get started with CareerOrbit?",
+    answer: "Create an account, complete your profile, and explore jobs matched to your skills and experience.",
+  },
+  {
+    question: "How are job recommendations matched to my profile?",
+    answer: "CareerOrbit uses the skills in your profile to surface relevant opportunities. Keep your skills and experience up to date for better matches.",
+  },
+  {
+    question: "Can I practice for interviews on CareerOrbit?",
+    answer: "Yes. Use Interview Prep for practice material or start a Mock Interview to answer questions for a role, module, and difficulty level.",
+  },
+  {
+    question: "Do I need to upload a resume for a mock interview?",
+    answer: "No. Resume upload is optional. You can choose a role, module, and difficulty and start practicing without one.",
+  },
+  {
+    question: "Can I update my profile after signing up?",
+    answer: "Yes. Visit your profile or dashboard to update your skills and other career details.",
+  },
+];
+
 function Home() {
   const navigate = useNavigate();
   const [user, setUser] = useState(() => {
@@ -446,8 +469,25 @@ function Home() {
         🎯
       </div>
     </section>
-    
-  
+
+      <section className="faq-section" aria-labelledby="faq-title">
+        <div className="faq-inner">
+          <div className="faq-heading">
+            <p className="eyebrow">NEED A HAND?</p>
+            <h2 id="faq-title">Frequently asked questions</h2>
+            <p>Quick answers to help you get moving with CareerOrbit.</p>
+          </div>
+          <div className="faq-list">
+            {FAQ_ITEMS.map((item) => (
+              <details className="faq-item" key={item.question}>
+                <summary>{item.question}</summary>
+                <p>{item.answer}</p>
+              </details>
+            ))}
+          </div>
+        </div>
+      </section>
+
     </>
   );
 }

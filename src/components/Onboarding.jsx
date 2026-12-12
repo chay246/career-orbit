@@ -61,7 +61,7 @@ function Onboarding() {
       );
 
       setMessage("Profile saved successfully.");
-      nav("/dashboard");
+      nav("/");
     } catch (err) {
       setMessage(err.response?.data?.message || "Could not save your profile.");
     } finally {

@@ -22,6 +22,7 @@ import ResumeBuilder from "./components/ResumeBuilder";
 import CareeroAI from "./components/CareeroAI";
 import MockInterview from "./components/MockInterview";
 import PageFlowNav from "./components/PageFlowNav";
+import WelcomeAuthModal from "./components/WelcomeAuthModal";
 
 function App() {
   return (
@@ -70,6 +71,8 @@ function App() {
 
       {/* Floating CareeroAI Assistant across all pages */}
       <CareeroAI />
+
+      <WelcomeAuthModal />
     </>
   );
 }

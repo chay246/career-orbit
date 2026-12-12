@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { Link, matchPath, useLocation, useNavigate } from "react-router-dom";
+import { Link, matchPath, useLocation } from "react-router-dom";
 
 const ROUTE_FLOWS = [
   {
@@ -269,7 +269,6 @@ function resolveFlow(pathname) {
 
 export default function PageFlowNav() {
   const { pathname } = useLocation();
-  const navigate = useNavigate();
   const currentFlow = resolveFlow(pathname);
 
   // Automatically scroll to top when switching pages via connected links
@@ -277,100 +276,16 @@ export default function PageFlowNav() {
     window.scrollTo({ top: 0, behavior: "smooth" });
   }, [pathname]);
 
-  const handleGoBack = () => {
-    if (window.history.length > 1) {
-      navigate(-1);
-    } else if (currentFlow.prev) {
-      navigate(currentFlow.prev.to);
-    } else {
-      navigate("/");
-    }
-  };
+  if (!currentFlow.next) return null;
 
   return (
-    <>
-      {/* Bottom-of-page Connected Navigation Section */}
-      <nav className="page-flow-nav" aria-label="Connected page navigation">
-        <div className="page-flow-inner">
-          <div className="page-flow-top">
-            <div className="page-flow-controls">
-              <button
-                type="button"
-                className="page-flow-btn back-history-btn"
-                onClick={handleGoBack}
-              >
-                ← Go Back
-              </button>
-
-              {currentFlow.prev && (
-                <Link to={currentFlow.prev.to} className="page-flow-btn prev-btn">
-                  ‹ Prev: {currentFlow.prev.label}
-                </Link>
-              )}
-            </div>
-
-            <div className="page-flow-current">
-              <span>Current Page:</span>
-              <strong>{currentFlow.title}</strong>
-            </div>
-
-            <div className="page-flow-controls">
-              {currentFlow.next && (
-                <Link to={currentFlow.next.to} className="page-flow-btn next-btn">
-                  Next: {currentFlow.next.label} →
-                </Link>
-              )}
-            </div>
-          </div>
-
-          <div className="page-flow-links-row">
-            <span className="flow-links-label">Quick Switch:</span>
-            <div className="flow-links-list">
-              {currentFlow.connected.map((item) => (
-                <Link
-                  key={item.to}
-                  to={item.to}
-                  className={`flow-chip-link ${pathname === item.to ? "is-current" : ""}`}
-                >
-                  {item.label}
-                </Link>
-              ))}
-            </div>
-          </div>
-        </div>
-      </nav>
-
-      {/* Persistent Bottom-Left Quick Switch Dock (avoids scrolling back up to Navbar) */}
-      <div className="quick-flow-dock" aria-label="Quick page switcher">
-        <button
-          type="button"
-          className="dock-btn dock-back-btn"
-          onClick={handleGoBack}
-          title="Return to previous page"
-        >
-          ← Back
-        </button>
-
-        {currentFlow.prev && (
-          <Link
-            to={currentFlow.prev.to}
-            className="dock-btn dock-link-btn"
-            title={`Go to ${currentFlow.prev.label}`}
-          >
-            ‹ {currentFlow.prev.label}
-          </Link>
-        )}
-
-        {currentFlow.next && (
-          <Link
-            to={currentFlow.next.to}
-            className="dock-btn dock-next-btn"
-            title={`Go to ${currentFlow.next.label}`}
-          >
-            {currentFlow.next.label} →
-          </Link>
-        )}
-      </div>
-    </>
+    <Link
+      to={currentFlow.next.to}
+      className="page-flow-next"
+      aria-label={`Next page: ${currentFlow.next.label}`}
+      title={`Next: ${currentFlow.next.label}`}
+    >
+      Next <span aria-hidden="true">→</span>
+    </Link>
   );
 }

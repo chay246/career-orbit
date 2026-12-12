@@ -5,6 +5,7 @@ import {
   questionCategories,
   quizQuestions,
 } from "../../data/interviewQuestionsData";
+import { getInterviewProgressKey } from "../../utils/interviewProgress";
 
 const levels = ["All", "Beginner", "Intermediate", "Advanced"];
 const emptyProgress = {
@@ -13,7 +14,28 @@ const emptyProgress = {
   attempts: [],
 };
 
+function getStoredProgress(key) {
+  try {
+    const saved = JSON.parse(localStorage.getItem(key) || "null");
+    return {
+      viewedQuestions: saved?.viewedQuestions || [],
+      savedQuestions: saved?.savedQuestions || [],
+      attempts: saved?.attempts || [],
+    };
+  } catch {
+    return emptyProgress;
+  }
+}
+
 export default function InterviewPrep() {
+  const [progressKey] = useState(() => {
+    try {
+      const user = JSON.parse(localStorage.getItem("hirehub_user") || "null");
+      return getInterviewProgressKey(user);
+    } catch {
+      return getInterviewProgressKey(null);
+    }
+  });
   const [category, setCategory] = useState("all");
   const [search, setSearch] = useState("");
   const [level, setLevel] = useState("All");
@@ -26,27 +48,11 @@ export default function InterviewPrep() {
   const [selected, setSelected] = useState({});
   const [submitted, setSubmitted] = useState(false);
 
-  const [progress, setProgress] = useState(() => {
-    try {
-      const saved = JSON.parse(
-        localStorage.getItem("hirehub_interview_progress")
-      );
-      return {
-        viewedQuestions: saved?.viewedQuestions || [],
-        savedQuestions: saved?.savedQuestions || [],
-        attempts: saved?.attempts || [],
-      };
-    } catch {
-      return emptyProgress;
-    }
-  });
+  const [progress, setProgress] = useState(() => getStoredProgress(progressKey));
 
   useEffect(() => {
-    localStorage.setItem(
-      "hirehub_interview_progress",
-      JSON.stringify(progress)
-    );
-  }, [progress]);
+    localStorage.setItem(progressKey, JSON.stringify(progress));
+  }, [progress, progressKey]);
 
   const activeCategory = questionCategories.find(
     (item) => item.id === category

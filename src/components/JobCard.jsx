@@ -50,9 +50,24 @@ function JobCard({ job }) {
           <strong>{job.salary || "Not disclosed"}</strong>
         </div>
 
-        <Link className="primary small" to={`/jobs/${jobId}`}>
-          View Job
-        </Link>
+        {job.source === "external" ? (
+          job.applicationUrl ? (
+            <a
+              className="primary small"
+              href={job.applicationUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              View Listing
+            </a>
+          ) : (
+            <span className="job-listing-unavailable">External listing</span>
+          )
+        ) : (
+          <Link className="primary small" to={`/jobs/${jobId}`}>
+            View Job
+          </Link>
+        )}
       </div>
     </article>
   );

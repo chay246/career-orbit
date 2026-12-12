@@ -24,25 +24,67 @@ function readStoredToken() {
   }
 }
 
+function readPendingQrCheck(courseId) {
+  try {
+    const saved = JSON.parse(
+      sessionStorage.getItem(`careerorbit_qr_payment_${courseId}`) || "null"
+    );
+    return saved?.email && saved?.upiRef ? saved : null;
+  } catch {
+    return null;
+  }
+}
+
+function savePendingQrCheck(courseId, target) {
+  try {
+    sessionStorage.setItem(
+      `careerorbit_qr_payment_${courseId}`,
+      JSON.stringify(target)
+    );
+  } catch {
+    // Polling continues in the current modal even when session storage is unavailable.
+  }
+}
+
+function clearPendingQrCheck(courseId) {
+  try {
+    sessionStorage.removeItem(`careerorbit_qr_payment_${courseId}`);
+  } catch {
+    // The verified purchase and access ID are already persisted on the backend.
+  }
+}
+
 function priceOf(course) {
   const parsed = Number(String(course?.price ?? "").replace(/[^0-9.]/g, ""));
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
 export default function QrPaymentModal({ course, onClose, onSuccess }) {
+  const savedQrCheck = readPendingQrCheck(course.id);
   const [step, setStep] = useState(1);
-  const [email, setEmail] = useState("");
-  const [name, setName] = useState("");
-  const [upiRef, setUpiRef] = useState("");
+  const [email, setEmail] = useState(savedQrCheck?.email || "");
+  const [name, setName] = useState(savedQrCheck?.name || "");
+  const [upiRef, setUpiRef] = useState(savedQrCheck?.upiRef || "");
   const [note, setNote] = useState("");
   const [proof, setProof] = useState(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
-  const [status, setStatus] = useState("none");
-  const [statusInfo, setStatusInfo] = useState(null);
+  const [accessCopyMessage, setAccessCopyMessage] = useState("");
+  const [status, setStatus] = useState(savedQrCheck ? "pending" : "none");
+  const [statusInfo, setStatusInfo] = useState(
+    savedQrCheck ? { status: "pending", upiRef: savedQrCheck.upiRef } : null
+  );
   const [paymentId, setPaymentId] = useState(null);
-  const [pollTarget, setPollTarget] = useState(null);
+  const [pollTarget, setPollTarget] = useState(
+    savedQrCheck
+      ? {
+          email: savedQrCheck.email,
+          courseId: String(course.id),
+          upiRef: savedQrCheck.upiRef,
+        }
+      : null
+  );
 
   const [isAdmin, setIsAdmin] = useState(() => {
     const user = readStoredUser();
@@ -98,7 +140,11 @@ export default function QrPaymentModal({ course, onClose, onSuccess }) {
     const checkStatus = async () => {
       try {
         const response = await axios.get(`${API}/qr-payment/status`, {
-          params: { email: pollTarget.email, courseId: pollTarget.courseId },
+          params: {
+            email: pollTarget.email,
+            courseId: pollTarget.courseId,
+            upiRef: pollTarget.upiRef,
+          },
         });
         if (!alive) return;
 
@@ -109,10 +155,11 @@ export default function QrPaymentModal({ course, onClose, onSuccess }) {
 
         if (nextStatus === "approved" || nextStatus === "rejected") {
           setPollTarget(null); // effect cleanup clears the interval
+          clearPendingQrCheck(course.id);
           if (nextStatus === "approved" && !successCalledRef.current) {
             successCalledRef.current = true;
             if (typeof onSuccessRef.current === "function") {
-              onSuccessRef.current(pollTarget.courseId);
+              onSuccessRef.current(pollTarget.courseId, data.accessId);
             }
           }
         }
@@ -191,7 +238,14 @@ export default function QrPaymentModal({ course, onClose, onSuccess }) {
         submittedAt: new Date().toISOString(),
         upiRef: cleanRef.toUpperCase(),
       });
-      setPollTarget({ email: cleanEmail, courseId: String(course.id) });
+      const target = {
+        email: cleanEmail,
+        courseId: String(course.id),
+        upiRef: cleanRef.toUpperCase(),
+        name: cleanName,
+      };
+      savePendingQrCheck(course.id, target);
+      setPollTarget(target);
     } catch (submitError) {
       setError(
         submitError.response?.data?.message ||
@@ -243,13 +297,27 @@ export default function QrPaymentModal({ course, onClose, onSuccess }) {
 
       if (String(item.id) === String(paymentId)) {
         const nextStatus = updated.status || (approve ? "approved" : "rejected");
+        let nextStatusInfo = updated;
+        if (nextStatus === "approved" && upiRef) {
+          const accessResponse = await axios.get(`${API}/qr-payment/status`, {
+            params: {
+              email: email.trim().toLowerCase(),
+              courseId: course.id,
+              upiRef: upiRef.trim().toUpperCase(),
+            },
+          });
+          nextStatusInfo = accessResponse.data || updated;
+        }
         setStatus(nextStatus);
-        setStatusInfo(updated);
+        setStatusInfo(nextStatusInfo);
         setPollTarget(null);
+        if (nextStatus === "approved" || nextStatus === "rejected") {
+          clearPendingQrCheck(course.id);
+        }
         if (nextStatus === "approved" && !successCalledRef.current) {
           successCalledRef.current = true;
           if (typeof onSuccessRef.current === "function") {
-            onSuccessRef.current(course.id);
+            onSuccessRef.current(course.id, nextStatusInfo.accessId);
           }
         }
       }
@@ -440,6 +508,30 @@ export default function QrPaymentModal({ course, onClose, onSuccess }) {
               <>
                 <strong>Payment approved! Course unlocked.</strong>
                 {onSuccess && <span> Your access is now active.</span>}
+                {statusInfo?.accessId && (
+                  <div style={{ marginTop: 12, padding: 12, border: "1px solid #15803d", borderRadius: 9, background: "#0b2116" }}>
+                    <strong>Save your Course Access ID:</strong>
+                    <code style={{ display: "block", margin: "8px 0", color: "#fff", overflowWrap: "anywhere" }}>
+                      {statusInfo.accessId}
+                    </code>
+                    <span>Use it with {email.trim().toLowerCase()} to reopen this course.</span>
+                    <button
+                      type="button"
+                      className="qrpay-copy-btn"
+                      onClick={async () => {
+                        try {
+                          await navigator.clipboard.writeText(statusInfo.accessId);
+                          setAccessCopyMessage("Access ID copied.");
+                        } catch {
+                          setAccessCopyMessage("Copy failed. Select and copy the ID.");
+                        }
+                      }}
+                    >
+                      Copy Access ID
+                    </button>
+                    {accessCopyMessage && <div style={{ marginTop: 6 }}>{accessCopyMessage}</div>}
+                  </div>
+                )}
               </>
             )}
             {status === "rejected" && (

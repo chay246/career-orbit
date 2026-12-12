@@ -1,5 +1,6 @@
 import { Link, NavLink, useNavigate, useLocation } from "react-router-dom";
 import { useState, useEffect, useRef } from "react";
+import { clearCourseAccessTokens } from "../utils/courseAccess";
 
 const primaryLinks = [
   { to: "/", label: "Home", end: true },
@@ -85,6 +86,7 @@ function Navbar() {
   const isCandidate = Boolean(token) && role === "candidate";
 
   function logout() {
+    clearCourseAccessTokens();
     localStorage.removeItem("hirehub_token");
     localStorage.removeItem("hirehub_user");
     localStorage.removeItem("hirehub_profile");

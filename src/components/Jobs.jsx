@@ -292,17 +292,6 @@ function Jobs() {
             {filtered.map((job) => (
               <div key={String(job.source || "local") + "-" + String(job.id || job._id)}>
                 <JobCard job={job} />
-
-                {job.source === "external" && job.applicationUrl && (
-                  <a
-                    href={job.applicationUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="primary button"
-                  >
-                    Apply on {job.publisher || "Job Site"}
-                  </a>
-                )}
               </div>
             ))}
           </div>

@@ -1,236 +1,353 @@
 import { Link } from "react-router-dom";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import axios from "axios";
-import Stat from "./Stat";
 import { API } from "../config/api";
+import { interviewQuestions } from "../data/interviewQuestionsData";
+import { getInterviewProgressKey } from "../utils/interviewProgress";
+
+function readStoredJson(key, fallback) {
+  try {
+    return JSON.parse(localStorage.getItem(key) || "null") || fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function formatDate(value) {
+  if (!value) return "Recently";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "Recently";
+  return date.toLocaleDateString("en-IN", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+  });
+}
 
 function Dashboard() {
   const [applications, setApplications] = useState([]);
+  const [mockInterviews, setMockInterviews] = useState([]);
+  const [profile, setProfile] = useState(() => readStoredJson("hirehub_profile", null));
+  const [user] = useState(() => readStoredJson("hirehub_user", null));
+  const [prepProgress] = useState(() => readStoredJson(getInterviewProgressKey(user), {
+    viewedQuestions: [],
+    savedQuestions: [],
+    attempts: [],
+  }));
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [progressError, setProgressError] = useState("");
 
   useEffect(() => {
     const token = localStorage.getItem("hirehub_token");
-
     if (!token) {
       setLoading(false);
-      setError("Please log in to view your dashboard.");
+      setError("Please log in to view your student dashboard.");
       return;
     }
 
-    axios
-      .get(`${API}/applications/me`, {
-        headers: { Authorization: `Bearer ${token}` },
-      })
-      .then((response) => {
-        const apps = Array.isArray(response.data.applications)
-          ? response.data.applications
-          : [];
-        setApplications(apps);
-      })
-      .catch((err) => {
-        setError(
-          err.response?.data?.message || "Applications load nahi hui."
-        );
-      })
-      .finally(() => setLoading(false));
+    const config = { headers: { Authorization: `Bearer ${token}` } };
+
+    Promise.allSettled([
+      axios.get(`${API}/applications/me`, config),
+      axios.get(`${API}/profile/me`, config),
+      axios.get(`${API}/mock-interview/history`, config),
+    ]).then(([applicationsResult, profileResult, interviewsResult]) => {
+      if (applicationsResult.status === "fulfilled") {
+        setApplications(Array.isArray(applicationsResult.value.data.applications)
+          ? applicationsResult.value.data.applications
+          : []);
+      } else {
+        setError(applicationsResult.reason.response?.data?.message || "Could not load your applications.");
+      }
+
+      if (profileResult.status === "fulfilled") {
+        setProfile(profileResult.value.data.profile || null);
+      } else {
+        setProgressError("Profile progress could not be refreshed.");
+      }
+
+      if (interviewsResult.status === "fulfilled") {
+        setMockInterviews(Array.isArray(interviewsResult.value.data.sessions)
+          ? interviewsResult.value.data.sessions
+          : []);
+      } else {
+        setProgressError("Interview progress could not be refreshed.");
+      }
+    }).finally(() => setLoading(false));
   }, []);
 
+  const sortedApplications = useMemo(
+    () => [...applications].sort(
+      (a, b) => new Date(b.appliedAt || b.createdAt || 0) - new Date(a.appliedAt || a.createdAt || 0)
+    ),
+    [applications]
+  );
+
+  const interviewApplications = applications.filter(
+    (application) => String(application.status || "").toLowerCase() === "interview"
+  );
+  const upcomingInterviews = interviewApplications
+    .filter((application) => application.interview?.date)
+    .map((application) => ({
+      ...application,
+      interviewDate: new Date(application.interview.date),
+    }))
+    .filter((application) => !Number.isNaN(application.interviewDate.getTime()))
+    .filter((application) => application.interviewDate >= new Date(new Date().setHours(0, 0, 0, 0)))
+    .sort((a, b) => a.interviewDate - b.interviewDate)
+    .slice(0, 3);
+
+  const completedMockInterviews = mockInterviews.filter(
+    (interview) => interview.status === "completed" && Number.isFinite(Number(interview.overallScore))
+  );
+  const mockAverage = completedMockInterviews.length
+    ? Math.round(completedMockInterviews.reduce((sum, interview) => sum + Number(interview.overallScore), 0) / completedMockInterviews.length)
+    : null;
+
+  const quizAttempts = Array.isArray(prepProgress.attempts) ? prepProgress.attempts : [];
+  const quizAverage = quizAttempts.length
+    ? Math.round(quizAttempts.reduce((sum, attempt) => (
+      sum + (Number(attempt.total) > 0 ? (Number(attempt.score) / Number(attempt.total)) * 100 : 0)
+    ), 0) / quizAttempts.length)
+    : null;
+
+  const viewedQuestionCount = Array.isArray(prepProgress.viewedQuestions)
+    ? prepProgress.viewedQuestions.length
+    : 0;
+  const questionCoverage = interviewQuestions.length
+    ? Math.min(100, Math.round((viewedQuestionCount / interviewQuestions.length) * 100))
+    : 0;
+
+  const completionItems = [
+    { label: "Personal details", done: Boolean(user?.name || user?.fullName) },
+    { label: "Academic qualification", done: Boolean(profile?.education?.college && profile?.education?.degree) },
+    { label: "Skills", done: Boolean(profile?.skills?.trim()) },
+    { label: "Experience or projects", done: Boolean(profile?.experience?.trim() || profile?.projects?.trim()) },
+    { label: "Resume uploaded", done: Boolean(profile?.cv) },
+  ];
+  const profileCompletion = Math.round(
+    (completionItems.filter((item) => item.done).length / completionItems.length) * 100
+  );
+
+  const scoreTrend = completedMockInterviews
+    .slice()
+    .sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt))
+    .slice(-6);
+
+  const candidateName = user?.name || user?.fullName || "Student";
+  const initials = candidateName
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((part) => part[0].toUpperCase())
+    .join("");
+
   if (loading) {
-    return <section className="section">Loading your dashboard...</section>;
+    return <section className="student-dashboard"><p className="dashboard-loading">Loading your dashboard...</p></section>;
   }
 
-  const shortlisted = applications.filter(
-    (a) => a.status?.toLowerCase() === "shortlisted"
-  ).length;
-
-  const interviews = applications.filter(
-    (a) => a.status?.toLowerCase() === "interview"
-  ).length;
-
-  const selected = applications.filter(
-    (a) => a.status?.toLowerCase() === "selected"
-  ).length;
-
-  const rejected = applications.filter(
-    (a) => a.status?.toLowerCase() === "rejected"
-  ).length;
-
-  const getStatusBadgeStyle = (status) => {
-    const s = String(status || "").toLowerCase();
-    if (s === "selected") {
-      return { background: "rgba(16, 185, 129, 0.2)", color: "#34d399", border: "1px solid #10b981" };
-    }
-    if (s === "interview") {
-      return { background: "rgba(245, 158, 11, 0.2)", color: "#fbbf24", border: "1px solid #f59e0b" };
-    }
-    if (s === "shortlisted") {
-      return { background: "rgba(139, 92, 246, 0.2)", color: "#c4b5fd", border: "1px solid #8b5cf6" };
-    }
-    if (s === "rejected") {
-      return { background: "rgba(239, 68, 68, 0.2)", color: "#f87171", border: "1px solid #ef4444" };
-    }
-    return { background: "rgba(56, 189, 248, 0.2)", color: "#38bdf8", border: "1px solid #0284c7" };
-  };
-
   return (
-    <section className="section">
-      <div className="section-heading">
-        <p className="eyebrow">CANDIDATE PORTAL</p>
-        <h2>My Dashboard</h2>
-        <p>Track your job applications, interview schedules, and hiring status in real time.</p>
-      </div>
-
-      {error && <p className="form-message error">{error}</p>}
-
-      <div className="dashboard-grid">
-        <Stat title="Total Applied" value={applications.length} />
-        <Stat title="Shortlisted" value={shortlisted} />
-        <Stat title="Interviews" value={interviews} />
-        <Stat title="Selected" value={selected} />
-      </div>
-
-      <div style={{ marginTop: "36px" }}>
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "16px" }}>
-          <h3 style={{ margin: 0, fontSize: "20px", color: "#fff" }}>
-            Applied Opportunities ({applications.length})
-          </h3>
-          <Link to="/jobs" className="primary small" style={{ textDecoration: "none" }}>
-            + Explore More Jobs
-          </Link>
+    <main className="student-dashboard">
+      <header className="student-dashboard-header">
+        <div>
+          <p className="dashboard-kicker">CAREERORBIT · STUDENT SPACE</p>
+          <h1>Welcome back, {candidateName}</h1>
+          <p>Track applications, interview practice, and your career readiness in one place.</p>
         </div>
+        <div className="dashboard-header-actions">
+          <Link to="/interview-prep" className="dashboard-secondary-link">Interview Prep</Link>
+          <Link to="/jobs" className="dashboard-primary-link">Explore Jobs <span aria-hidden="true">→</span></Link>
+          <div className="dashboard-avatar" aria-label={`${candidateName}'s profile`}>{initials || "S"}</div>
+        </div>
+      </header>
 
-        {applications.length > 0 ? (
-          <div style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
-            {applications.map((app) => {
-              const appId = app.id || app._id;
-              const dateStr = app.appliedAt || app.createdAt;
-              const formattedDate = dateStr
-                ? new Date(dateStr).toLocaleDateString("en-IN", {
-                    day: "numeric",
-                    month: "short",
-                    year: "numeric",
-                  })
-                : "Recently";
+      {error && <p className="dashboard-alert" role="alert">{error}</p>}
+      {progressError && <p className="dashboard-alert dashboard-alert-muted" role="status">{progressError}</p>}
 
-              return (
-                <div
-                  key={appId}
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    padding: "20px 24px",
-                    background: "#16152b",
-                    border: "1px solid #2f2a52",
-                    borderRadius: "16px",
-                    boxShadow: "0 4px 20px rgba(0, 0, 0, 0.25)",
-                    gap: "16px",
-                    flexWrap: "wrap",
-                  }}
-                >
-                  <div style={{ display: "flex", alignItems: "center", gap: "16px" }}>
-                    <div
-                      style={{
-                        width: "48px",
-                        height: "48px",
-                        borderRadius: "12px",
-                        background: "linear-gradient(135deg, #7c3aed, #4f46e5)",
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "center",
-                        fontSize: "20px",
-                        fontWeight: "800",
-                        color: "#fff",
-                      }}
-                    >
-                      {(app.company || app.jobTitle || "J")[0].toUpperCase()}
-                    </div>
+      {!localStorage.getItem("hirehub_token") ? (
+        <section className="dashboard-empty-state">
+          <h2>Sign in to see your progress</h2>
+          <p>Your applications and learning activity will appear here after you log in.</p>
+          <Link to="/login" className="dashboard-primary-link">Sign in</Link>
+        </section>
+      ) : (
+        <>
+          <section className="dashboard-summary-grid" aria-label="Career overview">
+            <article className="dashboard-summary-card summary-applications">
+              <span className="dashboard-summary-icon" aria-hidden="true">↗</span>
+              <p>Jobs applied</p>
+              <strong>{applications.length}</strong>
+              <small>Applications tracked</small>
+            </article>
+            <article className="dashboard-summary-card summary-interviews">
+              <span className="dashboard-summary-icon" aria-hidden="true">◷</span>
+              <p>Interviews</p>
+              <strong>{interviewApplications.length}</strong>
+              <small>{upcomingInterviews.length} upcoming</small>
+            </article>
+            <article className="dashboard-summary-card summary-practice">
+              <span className="dashboard-summary-icon" aria-hidden="true">◎</span>
+              <p>Mock interviews</p>
+              <strong>{completedMockInterviews.length}</strong>
+              <small>{mockAverage === null ? "Complete one to track your score" : `${mockAverage}% average score`}</small>
+            </article>
+            <article className="dashboard-summary-card summary-quizzes">
+              <span className="dashboard-summary-icon" aria-hidden="true">✓</span>
+              <p>Quiz practice</p>
+              <strong>{quizAverage === null ? "—" : `${quizAverage}%`}</strong>
+              <small>{quizAttempts.length} {quizAttempts.length === 1 ? "attempt" : "attempts"}</small>
+            </article>
+          </section>
 
-                    <div>
-                      <h4 style={{ margin: "0 0 4px", fontSize: "17px", color: "#fff" }}>
-                        {app.jobTitle || "Software Role"}
-                      </h4>
-                      <p style={{ margin: 0, fontSize: "13px", color: "#94a3b8" }}>
-                        {app.company} {app.location ? `· ${app.location}` : ""} {app.salary ? `· ${app.salary}` : ""}
-                      </p>
-                      <span style={{ fontSize: "11px", color: "#64748b", marginTop: "4px", display: "inline-block" }}>
-                        📅 Applied on {formattedDate}
-                      </span>
-                    </div>
-                  </div>
-
-                  <div style={{ display: "flex", alignItems: "center", gap: "14px" }}>
-                    <div style={{ textAlign: "right" }}>
-                      <span
-                        style={{
-                          display: "inline-block",
-                          padding: "6px 14px",
-                          borderRadius: "20px",
-                          fontSize: "12px",
-                          fontWeight: "800",
-                          textTransform: "uppercase",
-                          letterSpacing: "0.5px",
-                          ...getStatusBadgeStyle(app.status),
-                        }}
-                      >
-                        ● {app.status || "Applied"}
-                      </span>
-
-                      {app.interview && (
-                        <div style={{ marginTop: "4px", fontSize: "11px", color: "#fbbf24" }}>
-                          🕒 {app.interview.date} at {app.interview.time} ({app.interview.mode || "Online"})
-                        </div>
-                      )}
-                    </div>
-
-                    {app.jobId && (
-                      <Link
-                        to={`/jobs/${app.jobId}`}
-                        style={{
-                          padding: "8px 16px",
-                          borderRadius: "10px",
-                          background: "#252147",
-                          border: "1px solid #483d75",
-                          color: "#cbd5e1",
-                          fontSize: "13px",
-                          textDecoration: "none",
-                          fontWeight: "600",
-                        }}
-                      >
-                        View Job →
-                      </Link>
-                    )}
-                  </div>
+          <section className="dashboard-main-grid">
+            <article className="dashboard-panel profile-progress-panel">
+              <div className="dashboard-panel-heading">
+                <div>
+                  <p className="dashboard-kicker">PROFILE</p>
+                  <h2>Your profile progress</h2>
                 </div>
-              );
-            })}
-          </div>
-        ) : (
-          <div
-            style={{
-              padding: "48px 24px",
-              textAlign: "center",
-              background: "#141328",
-              border: "1px dashed #3a3363",
-              borderRadius: "16px",
-              color: "#94a3b8",
-            }}
-          >
-            <div style={{ fontSize: "40px", marginBottom: "12px" }}>📂</div>
-            <h4 style={{ color: "#fff", margin: "0 0 6px", fontSize: "18px" }}>
-              No applications submitted yet
-            </h4>
-            <p style={{ margin: "0 0 16px", fontSize: "13px" }}>
-              Browse active jobs, filter by your skillset, and apply in one click!
-            </p>
-            <Link to="/jobs" className="primary button" style={{ display: "inline-block" }}>
-              Browse Verified Jobs
-            </Link>
-          </div>
-        )}
-      </div>
-    </section>
+                <Link to="/onboarding" className="dashboard-text-link">Update profile →</Link>
+              </div>
+
+              <div className="profile-progress-content">
+                <div
+                  className="dashboard-progress-ring"
+                  style={{ "--progress-angle": `${profileCompletion * 3.6}deg` }}
+                  role="img"
+                  aria-label={`Profile ${profileCompletion}% complete`}
+                >
+                  <span>{profileCompletion}%<small>complete</small></span>
+                </div>
+                <ul className="profile-checklist">
+                  {completionItems.map((item) => (
+                    <li key={item.label} className={item.done ? "is-complete" : ""}>
+                      <span className="checklist-icon" aria-hidden="true">{item.done ? "✓" : "○"}</span>
+                      {item.label}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            </article>
+
+            <article className="dashboard-panel learning-progress-panel">
+              <div className="dashboard-panel-heading">
+                <div>
+                  <p className="dashboard-kicker">LEARNING</p>
+                  <h2>Student progress</h2>
+                </div>
+                <Link to="/interview-prep" className="dashboard-text-link">Continue learning →</Link>
+              </div>
+
+              <div className="learning-progress-row">
+                <div className="learning-progress-label">
+                  <span>Interview questions reviewed</span>
+                  <strong>{viewedQuestionCount} / {interviewQuestions.length}</strong>
+                </div>
+                <div className="learning-progress-track" role="progressbar" aria-label="Interview questions reviewed" aria-valuenow={questionCoverage} aria-valuemin="0" aria-valuemax="100">
+                  <span style={{ width: `${questionCoverage}%` }} />
+                </div>
+              </div>
+              <div className="learning-progress-row">
+                <div className="learning-progress-label">
+                  <span>Quiz average</span>
+                  <strong>{quizAverage === null ? "No attempts yet" : `${quizAverage}%`}</strong>
+                </div>
+                <div className="learning-progress-track" role="progressbar" aria-label="Quiz average score" aria-valuenow={quizAverage || 0} aria-valuemin="0" aria-valuemax="100">
+                  <span style={{ width: `${quizAverage || 0}%` }} />
+                </div>
+              </div>
+              <div className="score-trend-heading">
+                <span>Mock interview score trend</span>
+                <strong>{mockAverage === null ? "No completed interviews yet" : `${mockAverage}% average`}</strong>
+              </div>
+              {scoreTrend.length > 0 ? (
+                <div className="score-trend-chart" aria-label="Recent mock interview scores">
+                  {scoreTrend.map((interview) => (
+                    <div className="score-trend-column" key={interview.id}>
+                      <span className="score-trend-value">{interview.overallScore}</span>
+                      <div className="score-trend-bar" style={{ height: `${Math.max(8, Number(interview.overallScore))}%` }} />
+                      <small>{formatDate(interview.createdAt)}</small>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="dashboard-inline-empty">
+                  Complete a mock interview to start tracking your scores.
+                  <Link to="/mock-interview">Start practice →</Link>
+                </div>
+              )}
+            </article>
+
+            <article className="dashboard-panel applications-panel">
+              <div className="dashboard-panel-heading">
+                <div>
+                  <p className="dashboard-kicker">JOB SEARCH</p>
+                  <h2>Recent applications</h2>
+                </div>
+                <span className="dashboard-count">{applications.length} total</span>
+              </div>
+              {sortedApplications.length > 0 ? (
+                <div className="dashboard-application-list">
+                  {sortedApplications.slice(0, 5).map((application) => (
+                    <div className="dashboard-application-row" key={application.id || application._id}>
+                      <div className="application-company-mark">
+                        {(application.company || application.jobTitle || "J")[0].toUpperCase()}
+                      </div>
+                      <div className="application-main">
+                        <strong>{application.jobTitle || "Job application"}</strong>
+                        <span>{application.company || "Company"}{application.location ? ` · ${application.location}` : ""}</span>
+                      </div>
+                      <span className={`dashboard-status status-${String(application.status || "applied").toLowerCase()}`}>
+                        {application.status || "Applied"}
+                      </span>
+                      <time>{formatDate(application.appliedAt || application.createdAt)}</time>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="dashboard-inline-empty">
+                  No applications yet. Explore opportunities that match your skills.
+                  <Link to="/jobs">Browse jobs →</Link>
+                </div>
+              )}
+            </article>
+
+            <article className="dashboard-panel upcoming-panel">
+              <div className="dashboard-panel-heading">
+                <div>
+                  <p className="dashboard-kicker">YOUR SCHEDULE</p>
+                  <h2>Upcoming interviews</h2>
+                </div>
+                <span className="dashboard-count">{upcomingInterviews.length} upcoming</span>
+              </div>
+              {upcomingInterviews.length > 0 ? (
+                <div className="upcoming-interview-list">
+                  {upcomingInterviews.map((application) => (
+                    <div className="upcoming-interview-card" key={application.id || application._id}>
+                      <div className="interview-date-tile">
+                        <strong>{application.interviewDate.toLocaleDateString("en-IN", { day: "2-digit" })}</strong>
+                        <span>{application.interviewDate.toLocaleDateString("en-IN", { month: "short" })}</span>
+                      </div>
+                      <div className="upcoming-interview-details">
+                        <strong>{application.jobTitle || "Job interview"}</strong>
+                        <span>{application.company || "Company"} · {application.interview.mode || "Online"}</span>
+                        <small>{application.interview.time || "Time not set"}</small>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="dashboard-inline-empty">
+                  No scheduled interviews yet. Keep practicing while applications progress.
+                  <Link to="/interview-prep">Practice interview questions →</Link>
+                </div>
+              )}
+            </article>
+          </section>
+        </>
+      )}
+    </main>
   );
 }
 

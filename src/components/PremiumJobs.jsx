@@ -3,11 +3,34 @@ import { Link } from "react-router-dom";
 import axios from "axios";
 import JobCard from "./JobCard";
 import { API } from "../config/api";
+import {
+  getCourseAccessToken,
+  saveCourseAccessToken,
+} from "../utils/courseAccess";
 const COURSE_ID = "premium-jobs";
+const premiumJobsCourse = {
+  id: COURSE_ID,
+  title: "Premium Jobs Channel",
+  subtitle: "Verified Premium Opportunities",
+  price: 10,
+  icon: "⭐",
+};
 
 function authConfig() {
-  const token = localStorage.getItem("hirehub_token");
+  const token =
+    getCourseAccessToken(COURSE_ID) ||
+    localStorage.getItem("hirehub_token");
   return token ? { headers: { Authorization: `Bearer ${token}` } } : {};
+}
+
+function getAccountEmail() {
+  try {
+    const user = JSON.parse(localStorage.getItem("hirehub_user") || "null");
+    const contact = String(user?.contact || "");
+    return (contact.includes("@") ? contact : user?.email || "").trim();
+  } catch {
+    return "";
+  }
 }
 
 export default function PremiumJobs() {
@@ -16,10 +39,12 @@ export default function PremiumJobs() {
   const [loading, setLoading] = useState(true);
   const [paying, setPaying] = useState(false);
   const [subscribed, setSubscribed] = useState(false);
-  const [loggedIn, setLoggedIn] = useState(
-    Boolean(localStorage.getItem("hirehub_token"))
-  );
   const [message, setMessage] = useState("");
+  const [accessEmail, setAccessEmail] = useState("");
+  const [accessId, setAccessId] = useState("");
+  const [accessLoginBusy, setAccessLoginBusy] = useState(false);
+  const [purchaseEmail, setPurchaseEmail] = useState(getAccountEmail);
+  const [issuedAccessId, setIssuedAccessId] = useState("");
 
   const loadData = async () => {
     setLoading(true);
@@ -27,24 +52,19 @@ export default function PremiumJobs() {
       const config = authConfig();
 
       const [accessResponse, jobsResponse] = await Promise.all([
-        axios.get(`${API}/subscription/status`, config).catch(() => ({
-          data: { active: false, loggedIn: false },
-        })),
-        axios.get(`${API}/premium-jobs`, config).catch(() => ({
-          data: { locked: true, count: 0, jobs: [] },
-        })),
+        axios.get(`${API}/subscription/status`, config),
+        axios.get(`${API}/premium-jobs`, config),
       ]);
 
       const active = accessResponse.data.active === true;
       setSubscribed(active);
-      setLoggedIn(
-        accessResponse.data.loggedIn === true ||
-          Boolean(localStorage.getItem("hirehub_token"))
-      );
       setJobs(Array.isArray(jobsResponse.data.jobs) ? jobsResponse.data.jobs : []);
       setLockedCount(Number(jobsResponse.data.count || 0));
     } catch (error) {
-      setMessage("Access load nahi hua. Backend server check karo.");
+      setMessage(
+        error.response?.data?.message ||
+          "Premium Jobs access could not be loaded. Please try again."
+      );
     } finally {
       setLoading(false);
     }
@@ -53,6 +73,34 @@ export default function PremiumJobs() {
   useEffect(() => {
     loadData();
   }, []);
+
+  const loginWithAccessId = async (event) => {
+    event.preventDefault();
+    setMessage("");
+    setAccessLoginBusy(true);
+
+    try {
+      const { data } = await axios.post(`${API}/courses/access-login`, {
+        email: accessEmail.trim().toLowerCase(),
+        accessId: accessId.trim(),
+      });
+      if (data.courseId !== COURSE_ID) {
+        setMessage("That access ID belongs to a different course module.");
+        return;
+      }
+
+      saveCourseAccessToken(COURSE_ID, data.accessToken);
+      setMessage("Access verified. Premium jobs are now unlocked.");
+      await loadData();
+    } catch (error) {
+      setMessage(
+        error.response?.data?.message ||
+          "Could not verify the email and access ID. Please try again."
+      );
+    } finally {
+      setAccessLoginBusy(false);
+    }
+  };
 
   const loadRazorpay = () =>
     new Promise((resolve) => {
@@ -74,20 +122,32 @@ export default function PremiumJobs() {
       return;
     }
 
+    const cleanEmail = purchaseEmail.trim().toLowerCase();
+    if (!cleanEmail.includes("@")) {
+      setMessage("Enter a valid email address for your course access ID.");
+      return;
+    }
+
     setPaying(true);
     setMessage("");
 
     let checkoutOpened = false;
 
     try {
-      const config = authConfig();
+      const config = {
+        headers: {
+          Authorization: `Bearer ${localStorage.getItem("hirehub_token")}`,
+        },
+      };
       const orderResponse = await axios.post(
         `${API}/payment/create-order`,
-        { courseId: COURSE_ID },
+        { courseId: COURSE_ID, email: cleanEmail },
         config
       );
 
       if (orderResponse.data.alreadyOwned) {
+        setIssuedAccessId(orderResponse.data.accessId || "");
+        setPurchaseEmail(orderResponse.data.accessEmail || cleanEmail);
         setSubscribed(true);
         setMessage("Aapka premium access pehle se active hai.");
         await loadData();
@@ -108,17 +168,14 @@ export default function PremiumJobs() {
       }
 
       let name = "Student";
-      let email = "student@careerorbit.com";
       try {
         const stored = localStorage.getItem("hirehub_user");
         if (stored) {
           const user = JSON.parse(stored);
           name = user.name || name;
-          const contact = user.contact || user.email || "";
-          if (contact.includes("@")) email = contact;
         }
       } catch {
-        // use defaults
+        // The account name is optional; the purchase email is validated above.
       }
 
       const options = {
@@ -128,7 +185,7 @@ export default function PremiumJobs() {
         name: "CareerOrbit",
         description: "Premium Jobs Subscription",
         order_id: order.order_id,
-        prefill: { name, email },
+        prefill: { name, email: cleanEmail },
         notes: {
           courseId: COURSE_ID,
           platform: "CareerOrbit",
@@ -156,9 +213,8 @@ export default function PremiumJobs() {
             );
 
             if (verifyResponse.data.verified === true) {
-              if (verifyResponse.data.token) {
-                localStorage.setItem("hirehub_token", verifyResponse.data.token);
-              }
+              setIssuedAccessId(verifyResponse.data.accessId || "");
+              setPurchaseEmail(verifyResponse.data.accessEmail || cleanEmail);
               setSubscribed(true);
               setMessage("Payment verified ✅ Premium channel unlocked.");
               await loadData();
@@ -220,6 +276,38 @@ export default function PremiumJobs() {
         </p>
       </div>
 
+      {!subscribed && (
+        <form className="premium-access-login" onSubmit={loginWithAccessId}>
+          <div>
+            <h2>Already purchased?</h2>
+            <p>Enter the purchase email and Premium Jobs Access ID to unlock this channel.</p>
+          </div>
+          <label>
+            Purchase email
+            <input
+              type="email"
+              autoComplete="email"
+              value={accessEmail}
+              onChange={(event) => setAccessEmail(event.target.value)}
+              required
+            />
+          </label>
+          <label>
+            Access ID
+            <input
+              value={accessId}
+              onChange={(event) => setAccessId(event.target.value)}
+              placeholder="CO-..."
+              autoComplete="off"
+              required
+            />
+          </label>
+          <button type="submit" disabled={accessLoginBusy}>
+            {accessLoginBusy ? "Verifying..." : "Unlock Premium Jobs"}
+          </button>
+        </form>
+      )}
+
       {subscribed && (
         <div
           role="status"
@@ -254,7 +342,7 @@ export default function PremiumJobs() {
           <h1 style={{ color: "#6c5ce7", margin: "12px 0" }}>₹10</h1>
           <p>One-time payment to unlock premium jobs forever.</p>
 
-          {!loggedIn ? (
+          {!localStorage.getItem("hirehub_token") ? (
             <div style={{ marginTop: "20px" }}>
               <p style={{ color: "#b91c1c", fontWeight: "600" }}>
                 Pehle login karo, phir payment karke channel unlock karo.
@@ -276,22 +364,34 @@ export default function PremiumJobs() {
               </Link>
             </div>
           ) : (
-            <button
-              onClick={handlePay}
-              disabled={paying}
-              style={{
-                background: "#6c5ce7",
-                color: "white",
-                border: "none",
-                borderRadius: "8px",
-                padding: "14px 32px",
-                fontWeight: "bold",
-                cursor: paying ? "wait" : "pointer",
-                marginTop: "20px",
-              }}
-            >
-              {paying ? "Opening Razorpay..." : "Pay ₹10 & Unlock Channel"}
-            </button>
+            <>
+              <label className="premium-purchase-email">
+                Email for this purchase
+                <input
+                  type="email"
+                  value={purchaseEmail}
+                  onChange={(event) => setPurchaseEmail(event.target.value)}
+                  placeholder="you@example.com"
+                  required
+                />
+              </label>
+              <button
+                onClick={handlePay}
+                disabled={paying}
+                style={{
+                  background: "#6c5ce7",
+                  color: "white",
+                  border: "none",
+                  borderRadius: "8px",
+                  padding: "14px 32px",
+                  fontWeight: "bold",
+                  cursor: paying ? "wait" : "pointer",
+                  marginTop: "20px",
+                }}
+              >
+                {paying ? "Opening Razorpay..." : "Pay ₹10 & Unlock Channel"}
+              </button>
+            </>
           )}
 
           {message && (
@@ -299,6 +399,35 @@ export default function PremiumJobs() {
               {message}
             </p>
           )}
+        </div>
+      )}
+
+      {subscribed && message && (
+        <p className="premium-access-message" role="status">
+          {message}
+        </p>
+      )}
+
+      {issuedAccessId && (
+        <div className="premium-issued-access" role="status">
+          <div>
+            <strong>Save your Premium Jobs Access ID</strong>
+            <p>Use this with {purchaseEmail || getAccountEmail()} to sign in again.</p>
+            <code>{issuedAccessId}</code>
+          </div>
+          <button
+            type="button"
+            onClick={async () => {
+              try {
+                await navigator.clipboard.writeText(issuedAccessId);
+                setMessage("Access ID copied.");
+              } catch {
+                setMessage("Copy failed. Select and copy the ID.");
+              }
+            }}
+          >
+            Copy ID
+          </button>
         </div>
       )}
 
@@ -327,6 +456,7 @@ export default function PremiumJobs() {
           ))
         )}
       </div>
+
     </section>
   );
 }

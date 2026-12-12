@@ -16,6 +16,9 @@ export default function MockInterview() {
   const [loadingProfiles, setLoadingProfiles] = useState(false);
   const [selectedProfile, setSelectedProfile] = useState(null);
   const [difficulty, setDifficulty] = useState("medium");
+  const [selectedModule, setSelectedModule] = useState("");
+  const [startingInterview, setStartingInterview] = useState(false);
+  const [questionError, setQuestionError] = useState("");
 
   const [resumeFile, setResumeFile] = useState(null);
   const [resumeUploading, setResumeUploading] = useState(false);
@@ -31,12 +34,19 @@ export default function MockInterview() {
   const [currentAnswer, setCurrentAnswer] = useState("");
   const [evaluating, setEvaluating] = useState(false);
   const [currentEvaluation, setCurrentEvaluation] = useState(null);
+  const [evaluationError, setEvaluationError] = useState("");
   const [isComplete, setIsComplete] = useState(false);
+  const [questionSource, setQuestionSource] = useState("");
 
-  const recognitionRef = useRef(null);
+  const mediaRecorderRef = useRef(null);
+  const audioStreamRef = useRef(null);
+  const audioChunksRef = useRef([]);
+  const discardRecordingRef = useRef(false);
+  const voiceTimeoutRef = useRef(null);
   const committedRef = useRef("");
-  const shouldListenRef = useRef(false);
   const [voiceActive, setVoiceActive] = useState(false);
+  const [voiceStarting, setVoiceStarting] = useState(false);
+  const [audioTranscribing, setAudioTranscribing] = useState(false);
   const [voiceSupported, setVoiceSupported] = useState(false);
   const [voiceLanguage, setVoiceLanguage] = useState("en-IN");
   const [interimTranscript, setInterimTranscript] = useState("");
@@ -50,81 +60,83 @@ export default function MockInterview() {
   const [evolution, setEvolution] = useState(null);
   const [loadingHistory, setLoadingHistory] = useState(false);
 
-  // Speech recognition is created ONCE. The `onend` handler uses a ref (not
-  // stale state) so it restarts correctly, and confirmed words are stored in
-  // committedRef so interim words never get duplicated in the answer.
   useEffect(() => {
     loadProfiles();
     loadUploadedResumes();
     loadHistory();
     loadEvolution();
+    setVoiceSupported(Boolean(
+      window.isSecureContext &&
+      navigator.mediaDevices?.getUserMedia &&
+      window.MediaRecorder
+    ));
 
-    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-    setVoiceSupported(Boolean(SpeechRecognition));
-    if (!SpeechRecognition) return undefined;
-
-    const rec = new SpeechRecognition();
-    rec.continuous = true;
-    rec.interimResults = true;
-    rec.lang = "en-IN";
-
-    rec.onresult = (event) => {
-      let finalChunk = "";
-      let interimChunk = "";
-      for (let i = event.resultIndex; i < event.results.length; i += 1) {
-        const spoken = event.results[i][0].transcript;
-        if (event.results[i].isFinal) finalChunk += `${spoken} `;
-        else interimChunk += spoken;
-      }
-
-      if (finalChunk.trim()) {
-        committedRef.current = `${committedRef.current} ${finalChunk.trim()}`.trim();
-      }
-
-      const liveText = [
-        committedRef.current,
-        interimChunk.trim(),
-      ].filter(Boolean).join(" ");
-      setCurrentAnswer(liveText);
-      setInterimTranscript(interimChunk.trim());
-    };
-
-    rec.onerror = (event) => {
-      if (event.error === "not-allowed" || event.error === "service-not-allowed") {
-        shouldListenRef.current = false;
-        setVoiceActive(false);
-        setInterimTranscript("Mic access blocked. Allow microphone access or type your answer.");
-      } else if (event.error === "audio-capture") {
-        shouldListenRef.current = false;
-        setVoiceActive(false);
-        setInterimTranscript("No microphone found. Type your answer instead.");
-      } else if (event.error === "no-speech") {
-        setInterimTranscript("Listening… speak now");
-      }
-    };
-
-    rec.onend = () => {
-      if (shouldListenRef.current) {
-        try { rec.start(); } catch (e) { /* already starting */ }
-      } else {
-        setInterimTranscript("");
-      }
-    };
-
-    recognitionRef.current = rec;
     return () => {
-      shouldListenRef.current = false;
-      try { rec.abort(); } catch (e) { /* already stopped */ }
-      recognitionRef.current = null;
+      window.clearTimeout(voiceTimeoutRef.current);
+      if (mediaRecorderRef.current?.state === "recording") {
+        discardRecordingRef.current = true;
+        mediaRecorderRef.current.stop();
+      }
+      audioStreamRef.current?.getTracks().forEach((track) => track.stop());
     };
   }, []);
 
-  const stopVoice = () => {
-    shouldListenRef.current = false;
-    setVoiceActive(false);
-    if (recognitionRef.current) {
-      try { recognitionRef.current.stop(); } catch (e) { /* already stopped */ }
+  useEffect(() => {
+    if (!selectedProfile && profiles.length > 0) {
+      setSelectedProfile(profiles[0]);
+      setSelectedModule(profiles[0].modules?.[0] || "");
     }
+  }, [profiles, selectedProfile]);
+
+  const transcribeAudio = async (blob) => {
+    setAudioTranscribing(true);
+    setInterimTranscript("Transcribing your answer…");
+    const formData = new FormData();
+    const extension = blob.type.includes("mp4") ? "m4a" : blob.type.includes("ogg") ? "ogg" : "webm";
+    formData.append("audio", blob, `interview-answer.${extension}`);
+    formData.append("language", voiceLanguage);
+
+    try {
+      const config = token ? { headers: { Authorization: `Bearer ${token}` } } : {};
+      const response = await axios.post(`${API}/mock-interview/voice/transcribe`, formData, config);
+      const transcript = String(response.data.text || "").trim();
+      if (!transcript) {
+        setInterimTranscript("No speech was detected. Try again or type your answer.");
+        return;
+      }
+      const updatedAnswer = [committedRef.current.trim(), transcript].filter(Boolean).join(" ");
+      committedRef.current = updatedAnswer;
+      setCurrentAnswer(updatedAnswer);
+      setInterimTranscript("Voice answer added. You can edit it before submitting.");
+      setUsedVoice(true);
+    } catch (error) {
+      setInterimTranscript(error.response?.data?.message || "Transcription failed. Try again or type your answer.");
+    } finally {
+      setAudioTranscribing(false);
+    }
+  };
+
+  const finishVoiceRecording = () => {
+    window.clearTimeout(voiceTimeoutRef.current);
+    const recorder = mediaRecorderRef.current;
+    if (!recorder || recorder.state !== "recording") return;
+    setVoiceActive(false);
+    setInterimTranscript("Transcribing your answer…");
+    recorder.stop();
+  };
+
+  const stopVoice = () => {
+    discardRecordingRef.current = true;
+    window.clearTimeout(voiceTimeoutRef.current);
+    setVoiceActive(false);
+    if (mediaRecorderRef.current?.state === "recording") {
+      try { mediaRecorderRef.current.stop(); } catch (error) {
+        console.warn("Could not stop audio recording:", error.message);
+      }
+    }
+    audioStreamRef.current?.getTracks().forEach((track) => track.stop());
+    audioStreamRef.current = null;
+    mediaRecorderRef.current = null;
   };
 
   const clearAnswer = () => {
@@ -216,6 +228,9 @@ export default function MockInterview() {
 
     stopVoice();
     clearAnswer();
+    setQuestionError("");
+    setQuestionSource("");
+    setStartingInterview(true);
     setJobProfile(selectedProfile);
     setCurrentQuestionIndex(0);
     setAnswers([]);
@@ -227,42 +242,95 @@ export default function MockInterview() {
       const config = token ? { headers: { Authorization: `Bearer ${token}` } } : {};
       const res = await axios.post(
         `${API}/mock-interview/session`,
-        { jobProfileId: selectedProfile.id, numQuestions: 6, difficulty, resumeId },
+        { jobProfileId: selectedProfile.id, numQuestions: 6, difficulty, resumeId, module: selectedModule },
         config
       );
+      if (!Array.isArray(res.data.questions) || res.data.questions.length === 0) {
+        throw new Error("The question generator returned no questions. Please try again.");
+      }
       setSessionId(res.data.sessionId);
-      setQuestions(res.data.questions || []);
+      setQuestions(res.data.questions);
+      setQuestionSource(res.data.questionSource || "groq-ai");
       setView("interview");
-    } catch (err) {
-      setSessionId("local_" + Date.now());
-      const fb = [
-        { id: 1, question: "Tell me about yourself and your professional background.", topic: "Introduction", difficulty, type: "behavioral", round: 1 },
-        { id: 2, question: `Explain a key concept in ${selectedProfile.topics[0]} for a ${selectedProfile.title} role`, topic: selectedProfile.topics[0], difficulty, type: "technical", round: 2 },
-        { id: 3, question: "Describe a challenging project you worked on and your role in it.", topic: "Projects", difficulty, type: "technical", round: 3 },
-        { id: 4, question: "Explain OOPS concepts: encapsulation, inheritance, polymorphism, abstraction.", topic: "OOPS", difficulty, type: "technical", round: 3 },
-      ];
-      setQuestions(fb);
-      setView("interview");
+    } catch (error) {
+      const message = error.response?.data?.message || (
+        error.code === "ERR_NETWORK"
+          ? "Interview server is unreachable. Start the backend server and try again."
+          : error.message
+      );
+      setQuestionError(message || "Could not generate interview questions. Check the backend connection and try again.");
+    } finally {
+      setStartingInterview(false);
     }
   };
 
-  const toggleVoice = () => {
-    const rec = recognitionRef.current;
-    if (!rec) return;
-    if (voiceActive || shouldListenRef.current) {
-      stopVoice();
+  const toggleVoice = async () => {
+    if (voiceActive) {
+      finishVoiceRecording();
       return;
     }
+
+    if (!window.isSecureContext) {
+      setInterimTranscript("Voice typing needs HTTPS or localhost. You can still type your answer.");
+      return;
+    }
+    committedRef.current = currentAnswer.trim();
+    setInterimTranscript("Requesting microphone permission…");
+
+    setVoiceStarting(true);
+    let stream;
     try {
-      rec.lang = voiceLanguage;
-      shouldListenRef.current = true;
-      rec.start();
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      audioStreamRef.current = stream;
+      const mediaType = window.MediaRecorder.isTypeSupported
+        ? ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg"]
+          .find((type) => window.MediaRecorder.isTypeSupported(type))
+        : "";
+      const recorder = new window.MediaRecorder(stream, mediaType ? { mimeType: mediaType } : undefined);
+      audioChunksRef.current = [];
+      discardRecordingRef.current = false;
+      recorder.ondataavailable = (event) => {
+        if (event.data.size > 0) audioChunksRef.current.push(event.data);
+      };
+      recorder.onerror = (event) => {
+        discardRecordingRef.current = true;
+        setVoiceActive(false);
+        setInterimTranscript(event.error?.message || "Audio recording failed. Check microphone access and try again.");
+        stream.getTracks().forEach((track) => track.stop());
+        audioStreamRef.current = null;
+        mediaRecorderRef.current = null;
+      };
+      recorder.onstop = () => {
+        stream.getTracks().forEach((track) => track.stop());
+        audioStreamRef.current = null;
+        mediaRecorderRef.current = null;
+        if (discardRecordingRef.current) return;
+        const audio = new Blob(audioChunksRef.current, { type: recorder.mimeType || "audio/webm" });
+        audioChunksRef.current = [];
+        if (!audio.size) {
+          setInterimTranscript("No audio was recorded. Check your microphone and try again.");
+          return;
+        }
+        transcribeAudio(audio);
+      };
+      mediaRecorderRef.current = recorder;
+      recorder.start();
       setVoiceActive(true);
       setUsedVoice(true);
-      setInterimTranscript("Listening… speak naturally");
-    } catch (e) {
-      console.warn("Voice start error:", e);
-      setInterimTranscript("Could not start microphone. Type your answer instead.");
+      setInterimTranscript("Recording… speak now, then tap Stop & transcribe.");
+      voiceTimeoutRef.current = window.setTimeout(finishVoiceRecording, 60000);
+    } catch (error) {
+      setVoiceActive(false);
+      const denied = error?.name === "NotAllowedError" || error?.name === "PermissionDeniedError";
+      setInterimTranscript(
+        denied
+          ? "Microphone permission denied. Allow mic access in the browser address bar, then try again."
+          : "Could not start microphone. Check device permissions or type your answer."
+      );
+      stream?.getTracks().forEach((track) => track.stop());
+      audioStreamRef.current = null;
+    } finally {
+      setVoiceStarting(false);
     }
   };
 
@@ -270,10 +338,11 @@ export default function MockInterview() {
     if (e) e.preventDefault();
     const answerText = currentAnswer.trim();
     const currentQuestion = questions[currentQuestionIndex];
-    if (!answerText || !currentQuestion || evaluating || currentEvaluation) return;
+    if (!answerText || !currentQuestion || evaluating || audioTranscribing || voiceActive || currentEvaluation) return;
 
     stopVoice();
     setEvaluating(true);
+    setEvaluationError("");
 
     let evalData;
     let isComplete = false;
@@ -293,20 +362,12 @@ export default function MockInterview() {
       evalData = res.data.evaluation || {};
       isComplete = Boolean(res.data.isComplete);
     } catch (err) {
-      const answerLen = answerText.length;
-      evalData = {
-        score: answerLen < 20 ? 30 : answerLen < 100 ? 60 : 75,
-        marks: { relevance: 12, depth: 12, structure: 8, evidence: 6, clarity: 12 },
-        feedback: "Offline evaluation applied. Connect the backend for detailed AI feedback.",
-        strengths: answerLen >= 100 ? ["Detailed response"] : [],
-        weaknesses: answerLen < 50 ? ["Needs more detail"] : [],
-        correctness: answerLen < 50 ? "partially_correct" : "correct",
-        keyPointsMissed: [],
-        suggestedImprovement: "Add specific examples and key topic terms.",
-        moduleToLearn: selectedProfile?.modules?.[0] || "General Studies",
-        evaluationMode: "offline",
-      };
-      isComplete = currentQuestionIndex + 1 >= questions.length;
+      setEvaluationError(
+        err.response?.data?.message ||
+          "Your answer could not be evaluated. It has not been submitted; please try again."
+      );
+      setEvaluating(false);
+      return;
     }
 
     const nextAnswers = [...answers, { ...evalData, question: currentQuestion.question, answer: answerText }];
@@ -330,6 +391,7 @@ export default function MockInterview() {
     stopVoice();
     clearAnswer();
     setCurrentEvaluation(null);
+    setEvaluationError("");
     setUsedVoice(false);
     setCurrentQuestionIndex((prev) => Math.min(prev + 1, questions.length - 1));
   };
@@ -376,6 +438,7 @@ export default function MockInterview() {
     setView("profile-selection");
     setJobProfile(null);
     setSelectedProfile(null);
+    setSelectedModule("");
     setQuestions([]);
     setCurrentQuestionIndex(0);
     setSessionId(null);
@@ -422,6 +485,16 @@ export default function MockInterview() {
               <p style={{ color: "#64748b", fontSize: "16px" }}>
                 Select a job profile, upload your resume, choose difficulty, and give live interview with voice or text.
               </p>
+              {selectedProfile && (
+                <p style={{ color: "#c2410c", fontSize: "13px", margin: "8px 0 0" }}>
+                  {selectedProfile.title} is selected. Choose another profile below if needed.
+                </p>
+              )}
+              {questionError && (
+                <p role="alert" style={{ color: "#b91c1c", background: "#fef2f2", padding: "10px 14px", borderRadius: "8px" }}>
+                  {questionError}
+                </p>
+              )}
             </div>
             <Link to="/" style={{ color: "#3b82f6", textDecoration: "none", fontWeight: "600" }}>&larr; Back to Home</Link>
           </div>
@@ -475,7 +548,10 @@ export default function MockInterview() {
                     transition: "all 0.2s",
                     background: selectedProfile?.id === profile.id ? categoryColor(profile.category) + "10" : "#ffffff",
                   }}
-                  onClick={() => setSelectedProfile(profile)}
+                  onClick={() => {
+                    setSelectedProfile(profile);
+                    setSelectedModule(profile.modules?.[0] || "");
+                  }}
                 >
                   <span
                     style={{
@@ -571,7 +647,21 @@ export default function MockInterview() {
           </div>
 
           <div style={{ marginTop: "24px", background: "#ffffff", border: "2px solid #e2e8f0", borderRadius: "16px", padding: "24px" }}>
-            <h3 style={{ margin: "0 0 16px", color: "#0f172a" }}>🎚️ Interview Difficulty</h3>
+            <h3 style={{ margin: "0 0 16px", color: "#0f172a" }}>🎚️ Interview Module & Difficulty</h3>
+            {selectedProfile?.modules?.length > 0 && (
+              <label style={{ display: "block", marginBottom: "14px", color: "#475569", fontWeight: "600" }}>
+                Select Module
+                <select
+                  value={selectedModule}
+                  onChange={(e) => setSelectedModule(e.target.value)}
+                  style={{ width: "100%", marginTop: "8px", padding: "14px", border: "2px solid #fed7aa", borderRadius: "10px", color: "#334155", background: "#fffaf5" }}
+                >
+                  {selectedProfile.modules.map((module) => (
+                    <option key={module} value={module}>{module}</option>
+                  ))}
+                </select>
+              </label>
+            )}
             <div style={{ display: "flex", gap: "10px" }}>
               {["easy", "medium", "hard"].map((d) => (
                 <button
@@ -580,7 +670,7 @@ export default function MockInterview() {
                   style={{
                     flex: 1,
                     padding: "14px",
-                    background: difficulty === d ? categoryColor(selectedProfile?.category || "") : "#f8fafc",
+                    background: difficulty === d ? (d === "hard" ? "#ea580c" : "#f97316") : "#f8fafc",
                     border: difficulty === d ? `2px solid ${categoryColor(selectedProfile?.category || "")}` : "2px solid #e2e8f0",
                     borderRadius: "10px",
                     color: difficulty === d ? "#ffffff" : "#64748b",
@@ -599,19 +689,19 @@ export default function MockInterview() {
           <div style={{ marginTop: "32px", textAlign: "center" }}>
             <button
               onClick={startInterview}
-              disabled={!selectedProfile}
+              disabled={!selectedProfile || startingInterview}
               style={{
                 padding: "18px 48px",
-                background: !selectedProfile ? "#94a3b8" : "#3b82f6",
+                background: !selectedProfile || startingInterview ? "#94a3b8" : "linear-gradient(135deg, #f97316, #ea580c)",
                 color: "white",
                 border: "none",
                 borderRadius: "12px",
-                cursor: !selectedProfile ? "not-allowed" : "pointer",
+                cursor: !selectedProfile || startingInterview ? "not-allowed" : "pointer",
                 fontWeight: "bold",
                 fontSize: "18px",
               }}
             >
-              Start Interview
+              {startingInterview ? "Generating random questions..." : "Start Interview"}
             </button>
           </div>
         </div>
@@ -630,6 +720,9 @@ export default function MockInterview() {
               <p style={{ color: "#64748b", margin: "0" }}>
                 {jobProfile?.category} • {difficultyLabel(difficulty)} • Question {currentQuestionIndex + 1} of {questions.length}
               </p>
+              <span style={{ display: "inline-block", marginTop: "7px", color: questionSource === "groq-ai" ? "#c2410c" : "#92400e", background: "#fff7ed", padding: "4px 9px", borderRadius: "6px", fontSize: "12px" }}>
+                {questionSource === "groq-ai" ? "Groq AI • randomized for selected module" : "Offline fallback • Groq unavailable"}
+              </span>
             </div>
             <button onClick={() => setView("profile-selection")} style={{ color: "#ef4444", background: "none", border: "none", cursor: "pointer", fontWeight: "600" }}>
               Exit
@@ -747,13 +840,22 @@ export default function MockInterview() {
           )}
 
           <form onSubmit={submitAnswer} style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
+            {evaluationError && (
+              <p role="alert" style={{ margin: 0, padding: "10px 14px", borderRadius: "8px", background: "#fef2f2", color: "#b91c1c" }}>
+                {evaluationError}
+              </p>
+            )}
             <div style={{ display: "flex", gap: "10px", alignItems: "center" }}>
               <textarea
                 value={currentAnswer}
-                onChange={(e) => setCurrentAnswer(e.target.value)}
+                onChange={(e) => {
+                  committedRef.current = e.target.value;
+                  setCurrentAnswer(e.target.value);
+                  setInterimTranscript("");
+                }}
                 placeholder="Type your answer here... or speak using voice input below"
                 rows={5}
-                disabled={evaluating}
+                disabled={evaluating || voiceActive || audioTranscribing}
                 style={{
                   flex: 1,
                   padding: "16px",
@@ -767,14 +869,14 @@ export default function MockInterview() {
               <button
                 type="button"
                 onClick={toggleVoice}
-                disabled={evaluating || !voiceSupported}
+                disabled={evaluating || voiceStarting || audioTranscribing || !voiceSupported}
                 style={{
                   padding: "16px 20px",
-                  background: voiceActive ? "#ef4444" : "#3b82f6",
+                  background: voiceActive ? "#ef4444" : "linear-gradient(135deg, #f97316, #ea580c)",
                   color: "white",
                   border: "none",
                   borderRadius: "12px",
-                  cursor: evaluating || !voiceSupported ? "not-allowed" : "pointer",
+                  cursor: evaluating || voiceStarting || audioTranscribing || !voiceSupported ? "not-allowed" : "pointer",
                   fontWeight: "bold",
                   fontSize: "14px",
                   display: "flex",
@@ -782,12 +884,12 @@ export default function MockInterview() {
                   gap: "6px",
                 }}
               >
-                {voiceActive ? "🔴 Listening... (click to stop)" : voiceSupported ? "🎤 Voice Input" : "🎤 Voice Not Supported"}
+                {voiceActive ? "🔴 Stop & transcribe" : voiceStarting ? "Requesting mic..." : audioTranscribing ? "⏳ Transcribing..." : voiceSupported ? "🎙️ Record answer" : "🎙️ Voice needs HTTPS / supported browser"}
               </button>
               <select
                 value={voiceLanguage}
                 onChange={(e) => setVoiceLanguage(e.target.value)}
-                disabled={voiceActive || evaluating}
+                disabled={voiceActive || audioTranscribing || evaluating}
                 title="Voice language"
                 aria-label="Voice language"
                 style={{ padding: "14px 10px", border: "2px solid #e2e8f0", borderRadius: "12px", color: "#334155", background: "#ffffff", cursor: "pointer" }}
@@ -804,14 +906,14 @@ export default function MockInterview() {
             )}
             <button
               type="submit"
-              disabled={evaluating || !currentAnswer.trim() || Boolean(currentEvaluation)}
+              disabled={evaluating || voiceStarting || voiceActive || audioTranscribing || !currentAnswer.trim() || Boolean(currentEvaluation)}
               style={{
                 padding: "16px 24px",
-                background: evaluating || currentEvaluation ? "#94a3b8" : "#3b82f6",
+                background: evaluating || voiceStarting || audioTranscribing || voiceActive || currentEvaluation ? "#94a3b8" : "linear-gradient(135deg, #f97316, #ea580c)",
                 color: "white",
                 border: "none",
                 borderRadius: "12px",
-                cursor: evaluating ? "not-allowed" : "pointer",
+                cursor: evaluating || voiceStarting || audioTranscribing || voiceActive ? "not-allowed" : "pointer",
                 fontWeight: "bold",
                 fontSize: "16px",
               }}

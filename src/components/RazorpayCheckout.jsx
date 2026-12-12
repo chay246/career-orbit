@@ -13,6 +13,8 @@ export default function RazorpayCheckout({ course, onSuccess, onClose }) {
   const [razorpayReady, setRazorpayReady] = useState(false);
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
+  const [accessId, setAccessId] = useState("");
+  const [copyMessage, setCopyMessage] = useState("");
   const [loggedIn, setLoggedIn] = useState(
     Boolean(localStorage.getItem("hirehub_token"))
   );
@@ -23,8 +25,9 @@ export default function RazorpayCheckout({ course, onSuccess, onClose }) {
       if (stored) {
         const user = JSON.parse(stored);
         if (user.name) setName(user.name);
-        const contact = user.contact || user.email || "";
-        if (contact.includes("@")) setEmail(contact);
+        const contact = String(user.contact || "");
+        const accountEmail = contact.includes("@") ? contact : user.email || "";
+        if (String(accountEmail).includes("@")) setEmail(accountEmail);
       }
     } catch {
       // ignore
@@ -46,6 +49,14 @@ export default function RazorpayCheckout({ course, onSuccess, onClose }) {
   }, []);
 
   const completePurchase = (responseData) => {
+    if (!responseData?.accessId) {
+      setError(
+        "Payment is verified, but the Course Access ID could not be issued. Please retry from this account."
+      );
+      return;
+    }
+
+    if (responseData.accessEmail) setEmail(responseData.accessEmail);
     if (responseData?.token) {
       localStorage.setItem("hirehub_token", responseData.token);
       setLoggedIn(true);
@@ -55,11 +66,8 @@ export default function RazorpayCheckout({ course, onSuccess, onClose }) {
       window.dispatchEvent(new Event("authChange"));
     }
 
+    setAccessId(responseData.accessId);
     setSuccess(true);
-    setTimeout(() => {
-      onSuccess(course.id);
-      onClose();
-    }, 900);
   };
 
   const handleRazorpayPayment = async () => {
@@ -90,7 +98,7 @@ export default function RazorpayCheckout({ course, onSuccess, onClose }) {
 
       const orderResponse = await axios.post(
         `${API}/payment/create-order`,
-        { courseId: course.id },
+        { courseId: course.id, email: cleanEmail },
         config
       );
 
@@ -178,6 +186,15 @@ export default function RazorpayCheckout({ course, onSuccess, onClose }) {
     }
   };
 
+  const copyAccessId = async () => {
+    try {
+      await navigator.clipboard.writeText(accessId);
+      setCopyMessage("Access ID copied.");
+    } catch {
+      setCopyMessage("Copy failed. Select and copy the ID above.");
+    }
+  };
+
   return (
     <div className="payment-modal-backdrop" onClick={onClose}>
       <div
@@ -244,19 +261,27 @@ export default function RazorpayCheckout({ course, onSuccess, onClose }) {
             <p style={{ color: "#a7f3d0", fontSize: "15px", margin: "0 0 16px" }}>
               <strong>{course.title}</strong> is now unlocked with lifetime access.
             </p>
-            <div
-              style={{
-                display: "inline-block",
-                padding: "8px 20px",
-                background: "rgba(16, 185, 129, 0.15)",
-                border: "1px solid #10b981",
-                borderRadius: "20px",
-                color: "#6ee7b7",
-                fontSize: "13px",
-              }}
-            >
-              Opening your videos and notes...
+            <div style={{ padding: "16px", margin: "18px 0", borderRadius: "12px", background: "#18162f", border: "1px solid #3b3363" }}>
+              <p style={{ margin: "0 0 8px", color: "#c4b5fd", fontSize: "12px", fontWeight: 700 }}>
+                SAVE THIS COURSE ACCESS ID
+              </p>
+              <code style={{ display: "block", color: "#fff", fontSize: "16px", fontWeight: 800, letterSpacing: "1px", overflowWrap: "anywhere" }}>
+                {accessId}
+              </code>
+              <p style={{ margin: "8px 0 0", color: "#94a3b8", fontSize: "12px" }}>
+                Use it with {email || "your purchase email"} to reopen this module.
+              </p>
+              <button type="button" className="primary button" onClick={copyAccessId} style={{ marginTop: "12px" }}>
+                Copy Access ID
+              </button>
+              {copyMessage && <p role="status" style={{ margin: "8px 0 0", color: "#a7f3d0", fontSize: "12px" }}>{copyMessage}</p>}
             </div>
+            <button type="button" className="primary button" onClick={() => {
+              onSuccess(course.id, accessId);
+              onClose();
+            }}>
+              Continue to {course.title}
+            </button>
           </div>
         ) : (
           <div>

@@ -4,6 +4,10 @@ import RazorpayCheckout from "../RazorpayCheckout";
 import QrPaymentModal from "../QrPaymentModal";
 import { courseNotesData } from "../../data/courseNotesData";
 import { API } from "../../config/api";
+import {
+  getCourseAccessTokens,
+  saveCourseAccessToken,
+} from "../../utils/courseAccess";
 
 const advancedCourses = [
   {
@@ -112,60 +116,42 @@ export default function InterviewPrepAdvanced() {
   const [activeVideoIndex, setActiveVideoIndex] = useState(0);
   const [loading, setLoading] = useState(true);
   const [message, setMessage] = useState("");
+  const [accessEmail, setAccessEmail] = useState("");
+  const [accessId, setAccessId] = useState("");
+  const [accessLoginBusy, setAccessLoginBusy] = useState(false);
 
   // Load purchased courses from backend + localStorage
   useEffect(() => {
     const loadAccess = async () => {
       try {
         const token = localStorage.getItem("hirehub_token");
-        const storedUser = localStorage.getItem("hirehub_user");
-        let userEmail = "";
-        if (storedUser) {
-          try {
-            const u = JSON.parse(storedUser);
-            userEmail = u.contact || u.email || "";
-          } catch {
-            // ignore
-          }
+        const accessTokens = Object.values(getCourseAccessTokens()).filter(Boolean);
+        const tokens = [...new Set([token, ...accessTokens].filter(Boolean))];
+        if (tokens.length === 0) {
+          setUnlockedCourses([]);
+          return;
         }
 
-        let loadedIds = [];
-
-        // 1. JWT Endpoint
-        if (token) {
-          try {
-            const res = await axios.get(`${API}/courses/my-access`, {
-              headers: { Authorization: `Bearer ${token}` },
-            });
-            if (Array.isArray(res.data.courseIds)) {
-              loadedIds = [...loadedIds, ...res.data.courseIds];
-            }
-          } catch {
-            // ignore
-          }
+        const accessResults = await Promise.all(
+          tokens.map((accessToken) =>
+            axios
+              .get(`${API}/courses/my-access`, {
+                headers: { Authorization: `Bearer ${accessToken}` },
+              })
+              .then((response) => response.data.courseIds || [])
+              .catch(() => null)
+          )
+        );
+        const loadedIds = accessResults.flatMap((ids) =>
+          Array.isArray(ids) ? ids : []
+        );
+        setUnlockedCourses([...new Set(loadedIds)]);
+        if (accessResults.every((result) => result === null)) {
+          setMessage("Course access could not be loaded. Please sign in again.");
         }
-
-        // 2. Email Query
-        if (userEmail && userEmail.includes("@")) {
-          try {
-            const emailRes = await axios.get(
-              `${API}/courses/check-by-email?email=${encodeURIComponent(
-                userEmail.toLowerCase().trim()
-              )}`
-            );
-            if (Array.isArray(emailRes.data.courseIds)) {
-              loadedIds = [...loadedIds, ...emailRes.data.courseIds];
-            }
-          } catch {
-            // ignore
-          }
-        }
-
-        // Access comes only from the backend purchase records.
-        const unique = [...new Set(loadedIds)];
-        setUnlockedCourses(unique);
       } catch (error) {
         console.error("Course access could not be loaded.", error);
+        setMessage("Course access could not be loaded. Please try again.");
       } finally {
         setLoading(false);
       }
@@ -173,6 +159,40 @@ export default function InterviewPrepAdvanced() {
 
     loadAccess();
   }, []);
+
+  const loginWithAccessId = async (event) => {
+    event.preventDefault();
+    setAccessLoginBusy(true);
+    setMessage("");
+
+    try {
+      const { data } = await axios.post(`${API}/courses/access-login`, {
+        email: accessEmail.trim().toLowerCase(),
+        accessId: accessId.trim(),
+      });
+      const course = advancedCourses.find((item) => item.id === data.courseId);
+      if (!course) {
+        setMessage("This Access ID belongs to Premium Jobs. Open that page to use it.");
+        return;
+      }
+
+      saveCourseAccessToken(data.courseId, data.accessToken);
+      setUnlockedCourses((current) =>
+        current.includes(data.courseId) ? current : [...current, data.courseId]
+      );
+      setSelectedCourse(course);
+      setUnlockedViewTab("videos");
+      setActiveVideoIndex(0);
+      setMessage("Access verified. Your purchased course is ready to review.");
+    } catch (error) {
+      setMessage(
+        error.response?.data?.message ||
+          "Could not verify the email and access ID. Please try again."
+      );
+    } finally {
+      setAccessLoginBusy(false);
+    }
+  };
 
   const unlockCourse = (course) => {
     if (!course) return;
@@ -210,6 +230,37 @@ export default function InterviewPrepAdvanced() {
           {message}
         </div>
       )}
+
+      <form className="course-access-login" onSubmit={loginWithAccessId}>
+        <div>
+          <h2>Already purchased? Open your course</h2>
+          <p>Use the purchase email and the Course Access ID you received after payment.</p>
+        </div>
+        <label>
+          Purchase email
+          <input
+            type="email"
+            autoComplete="email"
+            value={accessEmail}
+            onChange={(event) => setAccessEmail(event.target.value)}
+            required
+          />
+        </label>
+        <label>
+          Course Access ID
+          <input
+            type="text"
+            autoComplete="off"
+            value={accessId}
+            onChange={(event) => setAccessId(event.target.value)}
+            placeholder="CO-..."
+            required
+          />
+        </label>
+        <button type="submit" disabled={accessLoginBusy}>
+          {accessLoginBusy ? "Verifying..." : "Review my course"}
+        </button>
+      </form>
 
       {/* Course Grid */}
       <div className="premium-course-grid">

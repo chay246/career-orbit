@@ -2,6 +2,7 @@ import { Link, useNavigate } from "react-router-dom";
 import { useState } from "react";
 import axios from "axios";
 import { API } from "../config/api";
+import { clearCourseAccessTokens } from "../utils/courseAccess";
 
 function Login() {
   const [contact, setContact] = useState("");
@@ -21,6 +22,7 @@ function Login() {
         password,
       });
 
+      clearCourseAccessTokens();
       localStorage.setItem("hirehub_token", data.token);
       localStorage.setItem("hirehub_user", JSON.stringify(data.user));
       window.dispatchEvent(new Event("authChange"));
@@ -28,7 +30,7 @@ function Login() {
       if (data.user.role === "recruiter") {
         nav("/recruiter");
       } else {
-        nav("/dashboard");
+        nav("/");
       }
     } catch (err) {
       setMessage(err.response?.data?.message || "Login failed.");
