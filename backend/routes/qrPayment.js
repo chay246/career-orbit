@@ -1,8 +1,13 @@
 const express = require("express");
-const fs = require("fs");
 const path = require("path");
 const jwt = require("jsonwebtoken");
 const multer = require("multer");
+const { readDB, writeDB } = require("../services/database");
+const {
+  deleteUpload,
+  openUpload,
+  storeUpload,
+} = require("../services/uploadStorage");
 const {
   COURSE_PRICES,
   ensureCourseAccessId,
@@ -14,22 +19,6 @@ const SECRET = process.env.JWT_SECRET || "hirehub-dev-secret-change-this";
 
 const ADMIN_EMAIL = "parikshitnarayanji@gmail.com";
 const ADMIN_PHONE = "7818953029";
-
-const dbFile = path.join(__dirname, "..", "data", "db.json");
-const uploadDir = path.join(__dirname, "..", "uploads", "qr-proofs");
-
-fs.mkdirSync(uploadDir, { recursive: true });
-
-function readDB() {
-  const db = JSON.parse(fs.readFileSync(dbFile, "utf8"));
-  if (!Array.isArray(db.qrPayments)) db.qrPayments = [];
-  if (!Array.isArray(db.coursePurchases)) db.coursePurchases = [];
-  return db;
-}
-
-function writeDB(db) {
-  fs.writeFileSync(dbFile, JSON.stringify(db, null, 2));
-}
 
 function cleanEmail(value) {
   return String(value || "").trim().toLowerCase();
@@ -85,7 +74,7 @@ function adminAuth(req, res, next) {
 
 // Screenshot upload: images only, max 5MB, stored on disk under backend/uploads/qr-proofs
 const upload = multer({
-  dest: uploadDir,
+  storage: multer.memoryStorage(),
   limits: { fileSize: 5 * 1024 * 1024 },
   fileFilter(req, file, cb) {
     const isImageMime = String(file.mimetype || "").startsWith("image/");
@@ -111,7 +100,7 @@ function uploadProof(req, res, next) {
 }
 
 // POST /api/qr-payment/submit
-router.post("/submit", uploadProof, (req, res) => {
+router.post("/submit", uploadProof, async (req, res) => {
   try {
     const { courseId, name, upiRef, note, reviewEmail, reviewContact } = req.body || {};
     const email = cleanEmail(req.body && req.body.email);
@@ -163,18 +152,12 @@ router.post("/submit", uploadProof, (req, res) => {
         item.status === "pending"
     );
 
-    let proofPath = record && record.proofPath ? record.proofPath : "";
+    let proofPath = record && record.proofPath ? record.proofPath : null;
 
     if (req.file) {
-      const newPath = req.file.path;
-      if (proofPath && path.resolve(proofPath) !== path.resolve(newPath)) {
-        try {
-          if (fs.existsSync(proofPath)) fs.unlinkSync(proofPath);
-        } catch (cleanupError) {
-          console.warn("Old QR proof cleanup skipped:", cleanupError.message);
-        }
-      }
-      proofPath = newPath;
+      const newFile = await storeUpload(req.file, "qr-proofs");
+      if (proofPath) await deleteUpload(proofPath);
+      proofPath = newFile;
     }
 
     if (record) {
@@ -424,7 +407,7 @@ router.post("/verify", adminAuth, (req, res) => {
 });
 
 // GET /api/qr-payment/proof/:id (admin only)
-router.get("/proof/:id", adminAuth, (req, res) => {
+router.get("/proof/:id", adminAuth, async (req, res) => {
   try {
     const db = readDB();
     const record = (db.qrPayments || []).find(
@@ -435,19 +418,25 @@ router.get("/proof/:id", adminAuth, (req, res) => {
       return res.status(404).json({ message: "Screenshot not found for this payment." });
     }
 
-    const filePath = path.resolve(record.proofPath);
-    const allowedRoot = path.resolve(uploadDir) + path.sep;
-
-    // Do not let a tampered DB entry stream arbitrary files from disk.
-    if (!filePath.startsWith(allowedRoot) || !fs.existsSync(filePath)) {
-      return res.status(404).json({ message: "Screenshot not found." });
-    }
-
     const downloadName = record.proofName
       ? path.basename(record.proofName)
       : `qr-proof-${record.id}`;
 
-    return res.download(filePath, downloadName);
+    const stream = openUpload(record.proofPath);
+    res.setHeader("Content-Type", record.proofPath.contentType || "application/octet-stream");
+    res.setHeader(
+      "Content-Disposition",
+      `attachment; filename="${downloadName.replace(/["\\]/g, "_")}"`
+    );
+    stream.on("error", (error) => {
+      console.error("QR proof stream error:", error.message);
+      if (!res.headersSent) {
+        res.status(404).json({ message: "Screenshot not found." });
+      } else {
+        res.destroy(error);
+      }
+    });
+    return stream.pipe(res);
   } catch (error) {
     console.error("QR proof download error:", error.message);
     return res.status(500).json({ message: "Screenshot could not be downloaded." });

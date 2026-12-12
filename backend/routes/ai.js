@@ -1,17 +1,7 @@
 const express = require("express");
-const fs = require("fs");
-const path = require("path");
+const { readDB } = require("../services/database");
 
 const router = express.Router();
-const dbFile = path.join(__dirname, "..", "data", "db.json");
-
-function readDB() {
-  try {
-    return JSON.parse(fs.readFileSync(dbFile, "utf8"));
-  } catch (err) {
-    return { jobs: [], users: [] };
-  }
-}
 
 // Extract known skills from user input
 function extractSkills(text) {

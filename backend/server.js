@@ -4,10 +4,18 @@ require("dotenv").config();
 const express = require("express");
 const cors = require("cors");
 const multer = require("multer");
+const axios = require("axios");
 const path = require("path");
 const fs = require("fs");
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
+const {
+  flushPendingWrites,
+  initializeDatabase,
+  readDB,
+  writeDB,
+} = require("./services/database");
+const { openUpload, storeUpload } = require("./services/uploadStorage");
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -15,15 +23,36 @@ const SECRET =
   process.env.JWT_SECRET || "hirehub-dev-secret-change-this";
 
 // __dirname support
-const dataDir = path.join(__dirname, "data");
-const uploadDir = path.join(__dirname, "uploads");
-
-fs.mkdirSync(dataDir, { recursive: true });
-fs.mkdirSync(uploadDir, { recursive: true });
+const uploadDir =
+  process.env.UPLOADS_DIR || path.join(__dirname, "uploads");
+if (!process.env.MONGODB_URI) {
+  fs.mkdirSync(uploadDir, { recursive: true });
+}
 
 // Middleware
-app.use(cors());
+const allowedOrigin = process.env.FRONTEND_ORIGIN;
+app.use(
+  cors({
+    origin: allowedOrigin ? allowedOrigin.split(",").map((item) => item.trim()) : true,
+  })
+);
 app.use(express.json());
+app.use((req, res, next) => {
+  const sendJson = res.json.bind(res);
+  res.json = (body) => {
+    flushPendingWrites()
+      .then(() => sendJson(body))
+      .catch((error) => {
+        console.error("Database persistence error:", error.message);
+        if (!res.headersSent) {
+          res.status(503);
+          sendJson({ message: "The service could not save this request." });
+        }
+      });
+    return res;
+  };
+  next();
+});
 const paymentRoutes = require("./routes/payment");
 const courseRoutes = require("./routes/course");
 const aiRoutes = require("./routes/ai");
@@ -40,6 +69,16 @@ app.use("/api/ai", aiRoutes);
 app.use("/api/ai", geminiRoutes);
 app.use("/api/chatbot", chatbotRoutes);
 app.use("/api/mock-interview", mockInterviewRoutes);
+
+app.get("/api/health", (req, res) => {
+  try {
+    readDB();
+    return res.json({ status: "ok" });
+  } catch (error) {
+    console.error("Health check failed:", error.message);
+    return res.status(503).json({ status: "unavailable" });
+  }
+});
 
 // Decode the logged-in user from the Authorization header (invalid token = guest).
 function getRequestUser(req) {
@@ -118,7 +157,7 @@ app.get("/api/subscription/status", (req, res) => {
     });
   } catch (error) {
     console.error("Subscription status error:", error.message);
-    res.json({ active: false, loggedIn: false, name: null });
+    res.status(503).json({ message: "Subscription status is unavailable." });
   }
 });
 
@@ -146,9 +185,6 @@ app.get("/api/premium-jobs", (req, res) => {
 // External jobs API
 const externalJobsRouter = require("./routes/externalJobs");
 app.use("/api/external-jobs", externalJobsRouter);
-
-// Database file
-const dbFile = path.join(dataDir, "db.json");
 
 // Application statuses
 const allowed = [
@@ -223,39 +259,19 @@ const initialJobs = [
   },
 ];
 
-// Create JSON database if missing
-if (!fs.existsSync(dbFile)) {
-  fs.writeFileSync(
-    dbFile,
-    JSON.stringify(
-      {
-        users: [],
-        jobs: initialJobs,
-        applications: [],
-        profiles: {},
-      },
-      null,
-      2
-    )
-  );
-}
-
-// Read database
-function readDB() {
-  return JSON.parse(fs.readFileSync(dbFile, "utf8"));
-}
-
-// Save database
-function writeDB(db) {
-  fs.writeFileSync(dbFile, JSON.stringify(db, null, 2));
-}
+const initialDatabase = {
+  users: [],
+  jobs: initialJobs,
+  applications: [],
+  profiles: {},
+};
 
 // OTP storage
 const otpStore = new Map();
 
 // Resume upload configuration
 const upload = multer({
-  dest: uploadDir,
+  storage: multer.memoryStorage(),
   limits: {
     fileSize: 5 * 1024 * 1024,
   },
@@ -334,8 +350,8 @@ app.get("/", (req, res) => {
   });
 });
 
-// Generate OTP
-app.post("/api/auth/send-otp", (req, res) => {
+// Generate and send OTP
+app.post("/api/auth/send-otp", async (req, res) => {
   const { contact } = req.body;
 
   if (!contact) {
@@ -345,6 +361,14 @@ app.post("/api/auth/send-otp", (req, res) => {
   }
 
   const normalized = String(contact).trim().toLowerCase();
+  const isDevelopmentOtp =
+    process.env.NODE_ENV !== "production" && process.env.DEV_OTP !== "false";
+  if (!isDevelopmentOtp && !normalized.includes("@")) {
+    return res.status(400).json({
+      message: "Production verification currently requires an email address.",
+    });
+  }
+
   const db = readDB();
 
   if (db.users.some((user) => user.contact === normalized)) {
@@ -353,10 +377,41 @@ app.post("/api/auth/send-otp", (req, res) => {
     });
   }
 
-  const otp =
-    process.env.DEV_OTP === "false"
-      ? String(Math.floor(100000 + Math.random() * 900000))
-      : "123456";
+  const otp = isDevelopmentOtp
+    ? "123456"
+    : String(Math.floor(100000 + Math.random() * 900000));
+
+  if (!isDevelopmentOtp) {
+    if (!process.env.RESEND_API_KEY || !process.env.EMAIL_FROM) {
+      return res.status(503).json({
+        message: "Email verification is not configured yet.",
+      });
+    }
+
+    try {
+      await axios.post(
+        "https://api.resend.com/emails",
+        {
+          from: process.env.EMAIL_FROM,
+          to: [normalized],
+          subject: "Your CareerOrbit verification code",
+          text: `Your verification code is ${otp}. It expires in 5 minutes.`,
+        },
+        {
+          headers: {
+            Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
+            "Content-Type": "application/json",
+          },
+          timeout: 10000,
+        }
+      );
+    } catch (error) {
+      console.error("OTP email delivery failed:", error.message);
+      return res.status(502).json({
+        message: "Could not send the verification email. Please try again.",
+      });
+    }
+  }
 
   otpStore.set(normalized, {
     otp,
@@ -364,8 +419,10 @@ app.post("/api/auth/send-otp", (req, res) => {
   });
 
   res.json({
-    message: "Development OTP generated.",
-    devOtp: process.env.DEV_OTP === "false" ? undefined : otp,
+    message: isDevelopmentOtp
+      ? "Development OTP generated."
+      : "Verification code sent.",
+    devOtp: isDevelopmentOtp ? otp : undefined,
   });
 });
 
@@ -734,9 +791,12 @@ app.post(
   auth,
   allowRoles("candidate"),
   upload.single("cv"),
-  (req, res) => {
+  async (req, res) => {
     try {
       const db = readDB();
+      const cvStorage = req.file
+        ? await storeUpload(req.file, "resumes")
+        : null;
 
       const profile = {
         education: {
@@ -749,7 +809,8 @@ app.post(
         skills: req.body.skills || "",
         experience: req.body.experience || "",
         projects: req.body.projects || "",
-        cv: req.file?.filename || null,
+        cv: req.file?.originalname || null,
+        cvStorage,
       };
 
       db.profiles[String(req.user.id)] = profile;
@@ -788,7 +849,7 @@ app.post(
   "/api/applications",
   auth,
   upload.single("cv"),
-  (req, res) => {
+  async (req, res) => {
     try {
       const db = readDB();
 
@@ -819,7 +880,10 @@ app.post(
         (user) => user.id === req.user.id
       );
 
-      const cv = req.file?.filename || profile.cv || "resume_uploaded.pdf";
+      const cv = req.file?.originalname || profile.cv || "resume_uploaded.pdf";
+      const cvStorage = req.file
+        ? await storeUpload(req.file, "resumes")
+        : profile.cvStorage || null;
 
       const now = new Date().toISOString();
       const application = {
@@ -850,6 +914,7 @@ app.post(
         },
 
         cv,
+        cvStorage,
         status: "Applied",
         appliedAt: now,
         createdAt: now,
@@ -1032,6 +1097,27 @@ app.get(
       });
     }
 
+    if (application.cvStorage) {
+      const stream = openUpload(application.cvStorage);
+      res.setHeader(
+        "Content-Type",
+        application.cvStorage.contentType || "application/octet-stream"
+      );
+      res.setHeader(
+        "Content-Disposition",
+        `attachment; filename="${path.basename(application.cv).replace(/["\\]/g, "_")}"`
+      );
+      stream.on("error", (error) => {
+        console.error("Resume stream error:", error.message);
+        if (!res.headersSent) {
+          res.status(404).json({ message: "Resume file is missing." });
+        } else {
+          res.destroy(error);
+        }
+      });
+      return stream.pipe(res);
+    }
+
     const resumePath = path.join(uploadDir, application.cv);
 
     if (!fs.existsSync(resumePath)) {
@@ -1062,7 +1148,14 @@ app.use((err, req, res, next) => {
   });
 });
 
-// Start server
-app.listen(PORT, () => {
-  console.log(`HireHub API running on http://localhost:${PORT}`);
-});
+// Start accepting traffic only after durable storage is ready.
+initializeDatabase(initialDatabase)
+  .then(() => {
+    app.listen(PORT, () => {
+      console.log(`CareerOrbit API listening on port ${PORT}`);
+    });
+  })
+  .catch((error) => {
+    console.error("Database startup failed:", error.message);
+    process.exitCode = 1;
+  });

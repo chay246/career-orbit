@@ -1,9 +1,9 @@
 const express = require("express");
 const axios = require("axios");
-const fs = require("fs");
-const path = require("path");
 const jwt = require("jsonwebtoken");
 const multer = require("multer");
+const { readDB, writeDB } = require("../services/database");
+const { storeUpload } = require("../services/uploadStorage");
 
 const router = express.Router();
 
@@ -13,18 +13,6 @@ const GROQ_MODEL = process.env.GROQ_MODEL || "llama-3.3-70b-versatile";
 const GROQ_TRANSCRIPTION_MODEL = "whisper-large-v3-turbo";
 
 const SECRET = process.env.JWT_SECRET || "hirehub-dev-secret-change-this";
-const dbFile = path.join(__dirname, "..", "data", "db.json");
-const uploadDir = path.join(__dirname, "..", "uploads");
-
-fs.mkdirSync(uploadDir, { recursive: true });
-
-function readDB() {
-  return JSON.parse(fs.readFileSync(dbFile, "utf8"));
-}
-
-function writeDB(db) {
-  fs.writeFileSync(dbFile, JSON.stringify(db, null, 2));
-}
 
 // Optional auth
 function optionalAuth(req, res, next) {
@@ -45,7 +33,7 @@ function optionalAuth(req, res, next) {
 
 // Resume upload config
 const resumeUpload = multer({
-  dest: path.join(uploadDir, "resumes"),
+  storage: multer.memoryStorage(),
   limits: { fileSize: 10 * 1024 * 1024 },
   fileFilter(req, file, cb) {
     const allowed = /\.(pdf|doc|docx|txt)$/i.test(file.originalname);
@@ -812,9 +800,10 @@ router.post("/upload-resume", optionalAuth, resumeUpload.single("resume"), async
     // Try to extract text from the file (simple approach - read as text for .txt, store path for others)
     let extractedText = "";
     if (req.file.mimetype === "text/plain" || req.file.originalname.endsWith(".txt")) {
-      extractedText = fs.readFileSync(req.file.path, "utf8");
+      extractedText = req.file.buffer.toString("utf8");
     }
 
+    const storedFile = await storeUpload(req.file, "resumes");
     const db = readDB();
     if (!Array.isArray(db.resumeUploads)) db.resumeUploads = [];
 
@@ -822,7 +811,7 @@ router.post("/upload-resume", optionalAuth, resumeUpload.single("resume"), async
       id: Date.now(),
       userId: req.user.id,
       filename: req.file.originalname,
-      path: req.file.path,
+      path: storedFile,
       mimetype: req.file.mimetype,
       size: req.file.size,
       extractedText,

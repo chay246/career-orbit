@@ -1,7 +1,6 @@
 const express = require("express");
-const fs = require("fs");
-const path = require("path");
 const jwt = require("jsonwebtoken");
+const { readDB } = require("../services/database");
 const {
   accessIdMatches,
   createCourseAccessToken,
@@ -12,8 +11,6 @@ const router = express.Router();
 
 const SECRET =
   process.env.JWT_SECRET || "hirehub-dev-secret-change-this";
-
-const dbFile = path.join(__dirname, "..", "data", "db.json");
 
 // Existing HireHub JWT authentication
 function auth(req, res, next) {
@@ -39,7 +36,7 @@ function auth(req, res, next) {
 // GET /api/courses/my-access
 router.get("/my-access", auth, (req, res) => {
   try {
-    const db = JSON.parse(fs.readFileSync(dbFile, "utf8"));
+    const db = readDB();
 
     const purchases = Array.isArray(db.coursePurchases)
       ? db.coursePurchases
@@ -101,7 +98,7 @@ router.post("/access-login", (req, res) => {
       });
     }
 
-    const db = JSON.parse(fs.readFileSync(dbFile, "utf8"));
+    const db = readDB();
     const purchases = Array.isArray(db.coursePurchases)
       ? db.coursePurchases
       : [];

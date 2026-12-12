@@ -1,7 +1,6 @@
 const express = require("express");
-const fs = require("fs");
-const path = require("path");
 const jwt = require("jsonwebtoken");
+const { readDB } = require("../services/database");
 const {
   MAX_MESSAGE_CHARS,
   getConfiguredApiKey,
@@ -13,20 +12,11 @@ const { createChatbotRateLimiter } = require("../middleware/chatbotRateLimiter")
 const router = express.Router();
 
 const SECRET = process.env.JWT_SECRET || "hirehub-dev-secret-change-this";
-const dbFile = path.join(__dirname, "..", "data", "db.json");
 
 const chatRateLimiter = createChatbotRateLimiter({
   windowMs: 60 * 1000,
   maxRequests: 25,
 });
-
-function readDB() {
-  try {
-    return JSON.parse(fs.readFileSync(dbFile, "utf8"));
-  } catch {
-    return { users: [], profiles: {} };
-  }
-}
 
 /**
  * Optional auth middleware: attaches decoded token if valid, otherwise keeps req.user = null.

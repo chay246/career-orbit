@@ -98,6 +98,17 @@ We aim to acknowledge reports within **24 hours** and release remediations promp
 - **AI & LLM Protection:** Server-side Groq API key proxying, input sanitization against prompt injection, and PII filtering prior to model inference.
 - **Input Sanitization:** NoSQL query parameter cleaning against MongoDB operator injection attacks (`$gt`, `$ne`).
 - **Payment Verification:** Webhook payloads validated exclusively via server-side SHA-256 HMAC signature verification.
+
+## Backend hosting
+
+The Render Blueprint is in [`render.yaml`](./render.yaml). The API stores application state in MongoDB and uploaded resumes/payment proofs in MongoDB GridFS; local files are used only for development.
+
+1. Create a MongoDB Atlas database and database user, then set `MONGODB_URI` in the Render Blueprint setup. Do not copy the local `data/db.json` or uploads; the cloud database starts fresh.
+2. Deploy the Blueprint from the repository. Add the prompted `GROQ_API_KEY`, Razorpay keys, and Resend email settings in Render. Set `EMAIL_FROM` to a sender verified by Resend. Render generates `JWT_SECRET` and `COURSE_ACCESS_SECRET`.
+3. Keep `DEV_OTP=false` in production. Without Resend configuration, registration will report that email verification is unavailable.
+4. In Vercel, set `VITE_API_URL` to the Render service URL followed by `/api`, then redeploy the frontend.
+
+The Render Free service can sleep while idle and has an ephemeral filesystem. Database and uploaded-file data persist in MongoDB, but cold starts and free-tier quotas apply; use a paid production plan before relying on live payments.
 File 3: ARCHITECTURE.md (System Architecture & Data Flow)Markdown# 📐 System Architecture & AI Pipeline — CareerOrbit
 
 This document details the high-level architecture, data flows, and Groq LLM processing pipeline within CareerOrbit.

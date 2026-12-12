@@ -1,10 +1,9 @@
 const express = require("express");
 const Razorpay = require("razorpay");
 const crypto = require("crypto");
-const fs = require("fs");
-const path = require("path");
 const jwt = require("jsonwebtoken");
 const bcrypt = require("bcryptjs");
+const { readDB, writeDB } = require("../services/database");
 const {
   COURSE_PRICES: coursePrices,
   ensureCourseAccessId,
@@ -15,8 +14,6 @@ const router = express.Router();
 
 const SECRET =
   process.env.JWT_SECRET || "hirehub-dev-secret-change-this";
-
-const dbFile = path.join(__dirname, "..", "data", "db.json");
 
 // Razorpay instance
 function getRazorpay() {
@@ -31,23 +28,6 @@ function getRazorpay() {
     key_id: process.env.RAZORPAY_KEY_ID,
     key_secret: process.env.RAZORPAY_KEY_SECRET
   });
-}
-
-// Read database
-function readDB() {
-  const db = JSON.parse(fs.readFileSync(dbFile, "utf8"));
-
-  if (!Array.isArray(db.users)) db.users = [];
-  if (!Array.isArray(db.coursePurchases)) {
-    db.coursePurchases = [];
-  }
-
-  return db;
-}
-
-// Write database
-function writeDB(db) {
-  fs.writeFileSync(dbFile, JSON.stringify(db, null, 2));
 }
 
 // Authentication
