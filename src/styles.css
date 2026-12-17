@@ -7801,6 +7801,7 @@ textarea.resume-input {
 }
 
 .course-access-login input,
+.course-access-login select,
 .premium-access-login input,
 .premium-purchase-email input {
   width: 100%;

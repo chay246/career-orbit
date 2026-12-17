@@ -80,12 +80,28 @@ export default function PremiumJobs() {
     setAccessLoginBusy(true);
 
     try {
+      const userJwt = localStorage.getItem("hirehub_token");
+      if (userJwt) {
+        const { data } = await axios.post(
+          `${API}/payments/verify-access-token`,
+          {
+            courseId: COURSE_ID,
+            accessToken: accessId.trim(),
+          },
+          { headers: { Authorization: `Bearer ${userJwt}` } }
+        );
+        setMessage(`Access verified for ${data.verifiedEmail}. Premium jobs unlocked.`);
+        await loadData();
+        return;
+      }
+
       const { data } = await axios.post(`${API}/courses/access-login`, {
         email: accessEmail.trim().toLowerCase(),
         accessId: accessId.trim(),
+        courseId: COURSE_ID,
       });
       if (data.courseId !== COURSE_ID) {
-        setMessage("That access ID belongs to a different course module.");
+        setMessage("That access token belongs to a different course module.");
         return;
       }
 
@@ -95,7 +111,7 @@ export default function PremiumJobs() {
     } catch (error) {
       setMessage(
         error.response?.data?.message ||
-          "Could not verify the email and access ID. Please try again."
+          "Access denied. Email or Purchase Access Token is invalid."
       );
     } finally {
       setAccessLoginBusy(false);
@@ -140,7 +156,7 @@ export default function PremiumJobs() {
         },
       };
       const orderResponse = await axios.post(
-        `${API}/payment/create-order`,
+        `${API}/payments/create-order`,
         { courseId: COURSE_ID, email: cleanEmail },
         config
       );
@@ -202,7 +218,7 @@ export default function PremiumJobs() {
         handler: async (response) => {
           try {
             const verifyResponse = await axios.post(
-              `${API}/payment/verify`,
+              `${API}/payments/verify`,
               {
                 courseId: COURSE_ID,
                 razorpay_order_id: response.razorpay_order_id,
@@ -213,7 +229,9 @@ export default function PremiumJobs() {
             );
 
             if (verifyResponse.data.verified === true) {
-              setIssuedAccessId(verifyResponse.data.accessId || "");
+              setIssuedAccessId(
+                verifyResponse.data.accessToken || verifyResponse.data.accessId || ""
+              );
               setPurchaseEmail(verifyResponse.data.accessEmail || cleanEmail);
               setSubscribed(true);
               setMessage("Payment verified ✅ Premium channel unlocked.");

@@ -3,17 +3,22 @@ import axios from "axios";
 import { API } from "../config/api";
 
 /**
- * RazorpayCheckout - real Razorpay order + server-side signature verification.
- * Course access is granted by the backend only after a captured payment.
+ * RazorpayCheckout - Official Razorpay Orders API + Standard Checkout + Server-Side HMAC Verification.
+ * Supports UPI (QR / Intent / UPI ID), Cards, Netbanking & Wallets via Razorpay Checkout.
+ * Course access is granted ONLY after backend signature + Razorpay capture verification.
  */
 export default function RazorpayCheckout({ course, onSuccess, onClose }) {
-  const [loading, setLoading] = useState(false);
+  const [phase, setPhase] = useState("ready"); // ready | processing | verifying | success | failed | cancelled
   const [error, setError] = useState("");
-  const [success, setSuccess] = useState(false);
   const [razorpayReady, setRazorpayReady] = useState(false);
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
-  const [accessId, setAccessId] = useState("");
+  const [isEmailLocked, setIsEmailLocked] = useState(false);
+  const [orderId, setOrderId] = useState("");
+  const [transactionId, setTransactionId] = useState("");
+  const [accessToken, setAccessToken] = useState("");
+  const [paidAmount, setPaidAmount] = useState(course?.price || 0);
+  const [isTestMode, setIsTestMode] = useState(true);
   const [copyMessage, setCopyMessage] = useState("");
   const [loggedIn, setLoggedIn] = useState(
     Boolean(localStorage.getItem("hirehub_token"))
@@ -25,12 +30,17 @@ export default function RazorpayCheckout({ course, onSuccess, onClose }) {
       if (stored) {
         const user = JSON.parse(stored);
         if (user.name) setName(user.name);
-        const contact = String(user.contact || "");
-        const accountEmail = contact.includes("@") ? contact : user.email || "";
-        if (String(accountEmail).includes("@")) setEmail(accountEmail);
+        const contact = String(user.contact || "").trim().toLowerCase();
+        const accountEmail = contact.includes("@")
+          ? contact
+          : String(user.email || "").trim().toLowerCase();
+        if (accountEmail.includes("@")) {
+          setEmail(accountEmail);
+          setIsEmailLocked(true);
+        }
       }
     } catch {
-      // ignore
+      // ignore storage errors
     }
   }, []);
 
@@ -48,26 +58,49 @@ export default function RazorpayCheckout({ course, onSuccess, onClose }) {
     document.body.appendChild(script);
   }, []);
 
-  const completePurchase = (responseData) => {
-    if (!responseData?.accessId) {
+  const applyVerifiedPurchase = (data) => {
+    if (data.accessEmail) setEmail(data.accessEmail);
+    if (data.orderId) setOrderId(data.orderId);
+    if (data.transactionId) setTransactionId(data.transactionId);
+    if (data.amount) setPaidAmount(data.amount);
+    setAccessToken(data.accessToken || data.accessId || "");
+    setError("");
+    setPhase("success");
+  };
+
+  const handleCheckOrderStatus = async () => {
+    const token = localStorage.getItem("hirehub_token");
+    if (!token || !orderId) return;
+
+    setPhase("verifying");
+    setError("");
+    try {
+      const res = await axios.get(`${API}/payments/status/${orderId}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+
+      if (res.data?.paid) {
+        applyVerifiedPurchase({
+          orderId: res.data.orderId,
+          transactionId: res.data.paymentId,
+          amount: res.data.amount,
+          accessToken: res.data.accessToken,
+          accessEmail: res.data.accessEmail,
+        });
+      } else {
+        setPhase("failed");
+        setError(
+          res.data?.failureReason ||
+            `Current order status is "${res.data?.status || "pending"}". Complete payment or retry below.`
+        );
+      }
+    } catch (err) {
+      setPhase("failed");
       setError(
-        "Payment is verified, but the Course Access ID could not be issued. Please retry from this account."
+        err.response?.data?.message ||
+          "Could not check order status right now. Please retry."
       );
-      return;
     }
-
-    if (responseData.accessEmail) setEmail(responseData.accessEmail);
-    if (responseData?.token) {
-      localStorage.setItem("hirehub_token", responseData.token);
-      setLoggedIn(true);
-    }
-    if (responseData?.user) {
-      localStorage.setItem("hirehub_user", JSON.stringify(responseData.user));
-      window.dispatchEvent(new Event("authChange"));
-    }
-
-    setAccessId(responseData.accessId);
-    setSuccess(true);
   };
 
   const handleRazorpayPayment = async () => {
@@ -75,54 +108,82 @@ export default function RazorpayCheckout({ course, onSuccess, onClose }) {
 
     const token = localStorage.getItem("hirehub_token");
     if (!token) {
-      setError("Purchase karne ke liye pehle login karo.");
+      setError("Please log in to your CareerOrbit account before purchasing.");
       return;
     }
 
     const cleanEmail = email.trim().toLowerCase();
-    if (!cleanEmail || !cleanEmail.includes("@")) {
-      setError("Lifetime access ke liye valid email daalo.");
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      setError("Enter a valid email address for course access.");
       return;
     }
 
     if (!razorpayReady && !window.Razorpay) {
-      setError("Razorpay checkout load nahi hua. Internet check karke dobara try karo.");
+      setError("Razorpay Checkout script failed to load. Check your internet connection and retry.");
       return;
     }
 
-    setLoading(true);
+    setPhase("processing");
     let checkoutOpened = false;
 
     try {
       const config = { headers: { Authorization: `Bearer ${token}` } };
 
       const orderResponse = await axios.post(
-        `${API}/payment/create-order`,
+        `${API}/payments/create-order`,
         { courseId: course.id, email: cleanEmail },
         config
       );
 
       if (orderResponse.data.alreadyOwned) {
-        completePurchase(orderResponse.data);
+        applyVerifiedPurchase({
+          accessEmail: orderResponse.data.accessEmail,
+          amount: course.price,
+        });
         return;
       }
 
       const order = orderResponse.data;
       if (!order.order_id || !order.key) {
-        throw new Error("Razorpay order create nahi hua.");
+        throw new Error("Could not initialize Razorpay order.");
       }
+
+      setOrderId(order.order_id);
+      setPaidAmount(order.amountInr || course.price);
+      setIsTestMode(Boolean(order.isTestMode));
 
       const options = {
         key: order.key || order.key_id,
         amount: order.amount,
         currency: order.currency || "INR",
         name: "CareerOrbit",
-        description: course.title,
-        image: "https://cdn-icons-png.flaticon.com/512/9131/9131529.png",
+        description: order.courseName || course.title,
         order_id: order.order_id,
         prefill: {
           name: name.trim() || cleanEmail.split("@")[0],
           email: cleanEmail,
+        },
+        config: {
+          display: {
+            blocks: {
+              upi: {
+                name: "Pay via UPI / QR",
+                instruments: [{ method: "upi" }],
+              },
+              other: {
+                name: "Cards, Netbanking & Wallets",
+                instruments: [
+                  { method: "card" },
+                  { method: "netbanking" },
+                  { method: "wallet" },
+                ],
+              },
+            },
+            sequence: ["block.upi", "block.other"],
+            preferences: {
+              show_default_blocks: true,
+            },
+          },
         },
         notes: {
           courseId: course.id,
@@ -133,14 +194,17 @@ export default function RazorpayCheckout({ course, onSuccess, onClose }) {
         },
         modal: {
           ondismiss: () => {
-            setLoading(false);
-            setError("Payment window band ho gaya. Payment complete hone par hi course unlock hoga.");
+            setPhase("cancelled");
+            setError(
+              "Payment window was closed before completion. If money was deducted, click 'Check Order Status' or retry payment."
+            );
           },
         },
         handler: async (response) => {
+          setPhase("verifying");
           try {
             const verifyResponse = await axios.post(
-              `${API}/payment/verify`,
+              `${API}/payments/verify`,
               {
                 courseId: course.id,
                 razorpay_order_id: response.razorpay_order_id,
@@ -150,137 +214,238 @@ export default function RazorpayCheckout({ course, onSuccess, onClose }) {
               config
             );
 
-            if (verifyResponse.data.verified === true) {
-              completePurchase(verifyResponse.data);
+            if (verifyResponse.data?.verified === true) {
+              applyVerifiedPurchase(verifyResponse.data);
             } else {
+              setPhase("failed");
               setError(
-                verifyResponse.data.message || "Payment verification failed."
+                verifyResponse.data?.message || "Backend payment verification failed."
               );
             }
           } catch (verifyError) {
+            setPhase("failed");
             setError(
               verifyError.response?.data?.message ||
-                "Payment verify nahi hua. Support se contact karo."
+                "Server verification failed. Use 'Check Order Status' or contact support."
             );
-          } finally {
-            setLoading(false);
           }
         },
       };
 
       const razorpay = new window.Razorpay(options);
       razorpay.on("payment.failed", (result) => {
-        setLoading(false);
-        setError(result.error?.description || "Payment was cancelled or failed.");
+        setPhase("failed");
+        setError(
+          result?.error?.description ||
+            "Payment failed or was declined. Please retry with another method."
+        );
       });
       razorpay.open();
       checkoutOpened = true;
     } catch (errorData) {
+      setPhase("failed");
       setError(
         errorData.response?.data?.message ||
           errorData.message ||
-          "Payment start nahi hua."
+          "Could not start Razorpay checkout."
       );
     } finally {
-      if (!checkoutOpened) setLoading(false);
+      if (!checkoutOpened && phase === "processing") {
+        setPhase("failed");
+      }
     }
   };
 
-  const copyAccessId = async () => {
+  const copyToken = async () => {
+    if (!accessToken) return;
     try {
-      await navigator.clipboard.writeText(accessId);
-      setCopyMessage("Access ID copied.");
+      await navigator.clipboard.writeText(accessToken);
+      setCopyMessage("Purchase Access Token copied.");
     } catch {
-      setCopyMessage("Copy failed. Select and copy the ID above.");
+      setCopyMessage("Copy failed. Select and copy the token above.");
     }
   };
+
+  const busy = phase === "processing" || phase === "verifying";
 
   return (
-    <div className="payment-modal-backdrop" onClick={onClose}>
+    <div className="payment-modal-backdrop" onClick={busy ? undefined : onClose}>
       <div
         className="payment-modal-container"
         style={{
-          maxWidth: "540px",
+          maxWidth: "560px",
           borderRadius: "20px",
           background: "#121124",
           border: "1px solid #3c3461",
           boxShadow: "0 25px 60px rgba(0, 0, 0, 0.7)",
           color: "#f8fafc",
           overflow: "hidden",
+          position: "relative",
         }}
         onClick={(event) => event.stopPropagation()}
         role="dialog"
         aria-modal="true"
       >
-        <button
-          className="payment-modal-close"
-          onClick={onClose}
-          aria-label="Close checkout"
-          style={{
-            position: "absolute",
-            top: "16px",
-            right: "18px",
-            background: "#252140",
-            border: "1px solid #4a3e79",
-            color: "#cbd5e1",
-            borderRadius: "50%",
-            width: "36px",
-            height: "36px",
-            fontSize: "18px",
-            cursor: "pointer",
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            zIndex: 10,
-          }}
-        >
-          ×
-        </button>
+        {!busy && (
+          <button
+            className="payment-modal-close"
+            onClick={onClose}
+            aria-label="Close checkout"
+            style={{
+              position: "absolute",
+              top: "16px",
+              right: "18px",
+              background: "#252140",
+              border: "1px solid #4a3e79",
+              color: "#cbd5e1",
+              borderRadius: "50%",
+              width: "36px",
+              height: "36px",
+              fontSize: "18px",
+              cursor: "pointer",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              zIndex: 10,
+            }}
+          >
+            ×
+          </button>
+        )}
 
-        {success ? (
-          <div style={{ padding: "48px 32px", textAlign: "center" }}>
+        {phase === "verifying" ? (
+          <div style={{ padding: "52px 32px", textAlign: "center" }}>
             <div
               style={{
-                width: "72px",
-                height: "72px",
+                width: "56px",
+                height: "56px",
+                margin: "0 auto 18px",
+                border: "4px solid #312b57",
+                borderTopColor: "#38bdf8",
+                borderRadius: "50%",
+                animation: "spin 0.9s linear infinite",
+              }}
+            />
+            <h2 style={{ fontSize: "20px", margin: "0 0 8px", color: "#fff" }}>
+              Verifying Payment Securely...
+            </h2>
+            <p style={{ color: "#94a3b8", fontSize: "14px", margin: 0 }}>
+              Validating Razorpay HMAC-SHA256 signature, payment capture, and generating your unique purchase access token.
+            </p>
+          </div>
+        ) : phase === "success" ? (
+          <div style={{ padding: "40px 30px", textAlign: "center" }}>
+            <div
+              style={{
+                width: "68px",
+                height: "68px",
                 background: "linear-gradient(135deg, #10b981, #059669)",
                 borderRadius: "50%",
                 display: "flex",
                 alignItems: "center",
                 justifyContent: "center",
-                fontSize: "36px",
-                margin: "0 auto 20px",
+                fontSize: "34px",
+                margin: "0 auto 18px",
                 boxShadow: "0 10px 25px rgba(16, 185, 129, 0.4)",
               }}
             >
               ✓
             </div>
-            <h2 style={{ fontSize: "24px", margin: "0 0 10px", color: "#fff" }}>
-              Payment Verified!
+            <h2 style={{ fontSize: "24px", margin: "0 0 8px", color: "#fff" }}>
+              Payment Verified & Course Unlocked!
             </h2>
-            <p style={{ color: "#a7f3d0", fontSize: "15px", margin: "0 0 16px" }}>
-              <strong>{course.title}</strong> is now unlocked with lifetime access.
+            <p style={{ color: "#a7f3d0", fontSize: "14px", margin: "0 0 18px" }}>
+              <strong>{course.title}</strong> (₹{paidAmount}) is permanently linked to{" "}
+              <strong>{email}</strong>.
             </p>
-            <div style={{ padding: "16px", margin: "18px 0", borderRadius: "12px", background: "#18162f", border: "1px solid #3b3363" }}>
-              <p style={{ margin: "0 0 8px", color: "#c4b5fd", fontSize: "12px", fontWeight: 700 }}>
-                SAVE THIS COURSE ACCESS ID
-              </p>
-              <code style={{ display: "block", color: "#fff", fontSize: "16px", fontWeight: 800, letterSpacing: "1px", overflowWrap: "anywhere" }}>
-                {accessId}
-              </code>
-              <p style={{ margin: "8px 0 0", color: "#94a3b8", fontSize: "12px" }}>
-                Use it with {email || "your purchase email"} to reopen this module.
-              </p>
-              <button type="button" className="primary button" onClick={copyAccessId} style={{ marginTop: "12px" }}>
-                Copy Access ID
-              </button>
-              {copyMessage && <p role="status" style={{ margin: "8px 0 0", color: "#a7f3d0", fontSize: "12px" }}>{copyMessage}</p>}
-            </div>
-            <button type="button" className="primary button" onClick={() => {
-              onSuccess(course.id, accessId);
-              onClose();
-            }}>
-              Continue to {course.title}
+
+            {(transactionId || orderId) && (
+              <div
+                style={{
+                  textAlign: "left",
+                  padding: "12px 16px",
+                  borderRadius: "12px",
+                  background: "#18162f",
+                  border: "1px solid #332c59",
+                  fontSize: "12px",
+                  color: "#cbd5e1",
+                  marginBottom: "14px",
+                }}
+              >
+                {transactionId && (
+                  <div>
+                    <strong>Payment ID:</strong> <code>{transactionId}</code>
+                  </div>
+                )}
+                {orderId && (
+                  <div style={{ marginTop: "4px" }}>
+                    <strong>Order ID:</strong> <code>{orderId}</code>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {accessToken && (
+              <div
+                style={{
+                  padding: "16px",
+                  margin: "14px 0 20px",
+                  borderRadius: "12px",
+                  background: "#18162f",
+                  border: "1px solid #4f46e5",
+                }}
+              >
+                <p
+                  style={{
+                    margin: "0 0 8px",
+                    color: "#c4b5fd",
+                    fontSize: "12px",
+                    fontWeight: 700,
+                  }}
+                >
+                  UNIQUE PURCHASE ACCESS TOKEN (SHOWN ONCE — SAVE IT)
+                </p>
+                <code
+                  style={{
+                    display: "block",
+                    color: "#fff",
+                    fontSize: "14px",
+                    fontWeight: 800,
+                    letterSpacing: "0.7px",
+                    overflowWrap: "anywhere",
+                  }}
+                >
+                  {accessToken}
+                </code>
+                <p style={{ margin: "8px 0 0", color: "#94a3b8", fontSize: "11.5px" }}>
+                  Only the cryptographic hash is stored in the database. Re-login anytime with{" "}
+                  <strong>{email}</strong> for automatic access.
+                </p>
+                <button
+                  type="button"
+                  className="primary button"
+                  onClick={copyToken}
+                  style={{ marginTop: "12px" }}
+                >
+                  Copy Access Token
+                </button>
+                {copyMessage && (
+                  <p role="status" style={{ margin: "8px 0 0", color: "#a7f3d0", fontSize: "12px" }}>
+                    {copyMessage}
+                  </p>
+                )}
+              </div>
+            )}
+
+            <button
+              type="button"
+              className="primary button"
+              onClick={() => {
+                onSuccess(course.id, accessToken);
+                onClose();
+              }}
+            >
+              Open {course.title} →
             </button>
           </div>
         ) : (
@@ -304,8 +469,8 @@ export default function RazorpayCheckout({ course, onSuccess, onClose }) {
                   <span
                     style={{
                       background: "#0c2340",
-                      color: "#3399cc",
-                      border: "1px solid #3399cc",
+                      color: "#38bdf8",
+                      border: "1px solid #0284c7",
                       padding: "3px 10px",
                       borderRadius: "6px",
                       fontSize: "12px",
@@ -316,7 +481,7 @@ export default function RazorpayCheckout({ course, onSuccess, onClose }) {
                     RAZORPAY
                   </span>
                   <span style={{ fontSize: "12px", color: "#94a3b8" }}>
-                    Secure Payment Gateway
+                    Official Orders &amp; Checkout
                   </span>
                 </div>
                 <span
@@ -330,14 +495,14 @@ export default function RazorpayCheckout({ course, onSuccess, onClose }) {
                     fontWeight: "700",
                   }}
                 >
-                  🔒 256-Bit SSL
+                  🔒 Server Verified
                 </span>
               </div>
 
               <div style={{ display: "flex", alignItems: "center", gap: "16px" }}>
                 <span
                   style={{
-                    fontSize: "36px",
+                    fontSize: "34px",
                     background: "#28234d",
                     padding: "10px",
                     borderRadius: "14px",
@@ -376,7 +541,7 @@ export default function RazorpayCheckout({ course, onSuccess, onClose }) {
               <div
                 style={{
                   margin: "16px 24px 0",
-                  padding: "10px 14px",
+                  padding: "12px 14px",
                   background: "#451a22",
                   border: "1px solid #dc2626",
                   color: "#fecaca",
@@ -385,7 +550,26 @@ export default function RazorpayCheckout({ course, onSuccess, onClose }) {
                 }}
                 role="alert"
               >
-                ⚠️ {error}
+                <div>⚠️ {error}</div>
+                {orderId && (phase === "failed" || phase === "cancelled") && (
+                  <button
+                    type="button"
+                    onClick={handleCheckOrderStatus}
+                    style={{
+                      marginTop: "10px",
+                      padding: "6px 12px",
+                      borderRadius: "8px",
+                      border: "1px solid #fbbf24",
+                      background: "rgba(245, 158, 11, 0.15)",
+                      color: "#fde68a",
+                      fontSize: "12px",
+                      fontWeight: "700",
+                      cursor: "pointer",
+                    }}
+                  >
+                    🔄 Check Order Status ({orderId})
+                  </button>
+                )}
               </div>
             )}
 
@@ -396,7 +580,7 @@ export default function RazorpayCheckout({ course, onSuccess, onClose }) {
                   border: "1px solid #3b3363",
                   borderRadius: "14px",
                   padding: "16px",
-                  marginBottom: "20px",
+                  marginBottom: "18px",
                 }}
               >
                 <div
@@ -416,10 +600,10 @@ export default function RazorpayCheckout({ course, onSuccess, onClose }) {
                       letterSpacing: "0.5px",
                     }}
                   >
-                    Student Details
+                    Account Entitlement Details
                   </span>
                   <span style={{ fontSize: "11px", color: "#10b981" }}>
-                    ✓ Lifetime Access Bound to Account
+                    ✓ Tied to Verified Email
                   </span>
                 </div>
 
@@ -461,21 +645,22 @@ export default function RazorpayCheckout({ course, onSuccess, onClose }) {
                         marginBottom: "4px",
                       }}
                     >
-                      Email Address *
+                      Verified Email Address *
                     </label>
                     <input
                       type="email"
                       placeholder="e.g. you@example.com"
                       value={email}
                       onChange={(event) => setEmail(event.target.value)}
+                      readOnly={isEmailLocked}
                       required
                       style={{
                         width: "100%",
                         padding: "9px 12px",
-                        background: "#111022",
+                        background: isEmailLocked ? "#17152e" : "#111022",
                         border: "1px solid #4a3e75",
                         borderRadius: "8px",
-                        color: "#fff",
+                        color: isEmailLocked ? "#c4b5fd" : "#fff",
                         fontSize: "13px",
                         boxSizing: "border-box",
                       }}
@@ -485,7 +670,7 @@ export default function RazorpayCheckout({ course, onSuccess, onClose }) {
 
                 {!loggedIn && (
                   <p style={{ color: "#fca5a5", fontSize: "12px", margin: "12px 0 0" }}>
-                    Pehle login karo, phir payment verify hone par course unlock hoga.
+                    Please log in first before completing payment.
                   </p>
                 )}
               </div>
@@ -498,34 +683,51 @@ export default function RazorpayCheckout({ course, onSuccess, onClose }) {
                   gap: "10px",
                   fontSize: "12px",
                   color: "#94a3b8",
-                  marginBottom: "20px",
+                  marginBottom: "14px",
                   flexWrap: "wrap",
                 }}
               >
-                <span>💳 Debit / Credit Cards</span>
+                <span>📱 UPI QR / UPI ID</span>
                 <span>•</span>
-                <span>📱 UPI / GPay / PhonePe</span>
+                <span>💳 Cards</span>
                 <span>•</span>
                 <span>🏦 NetBanking</span>
                 <span>•</span>
                 <span>👛 Wallets</span>
               </div>
 
+              {isTestMode && (
+                <div
+                  style={{
+                    marginBottom: "14px",
+                    padding: "9px 12px",
+                    borderRadius: "10px",
+                    background: "rgba(56, 189, 248, 0.08)",
+                    border: "1px solid rgba(56, 189, 248, 0.25)",
+                    fontSize: "11.5px",
+                    color: "#bae6fd",
+                    lineHeight: 1.45,
+                  }}
+                >
+                  <strong>Razorpay Test Mode:</strong> Dynamic UPI QR/Intent opens inside Razorpay Checkout when enabled on your account. For test UPI payments, use <code>success@razorpay</code> or Razorpay test cards.
+                </div>
+              )}
+
               <button
                 type="button"
                 onClick={handleRazorpayPayment}
-                disabled={loading}
+                disabled={busy}
                 style={{
                   width: "100%",
                   padding: "14px 20px",
-                  background: "linear-gradient(135deg, #0284c7, #2563eb)",
+                  background: "linear-gradient(135deg, #0284c7, #4f46e5)",
                   border: "none",
                   borderRadius: "12px",
                   color: "#fff",
                   fontSize: "15px",
                   fontWeight: "800",
-                  cursor: loading ? "not-allowed" : "pointer",
-                  boxShadow: "0 6px 20px rgba(2, 132, 199, 0.4)",
+                  cursor: busy ? "not-allowed" : "pointer",
+                  boxShadow: "0 6px 20px rgba(79, 70, 229, 0.4)",
                   display: "flex",
                   alignItems: "center",
                   justifyContent: "center",
@@ -534,20 +736,24 @@ export default function RazorpayCheckout({ course, onSuccess, onClose }) {
               >
                 <span>💳</span>
                 <span>
-                  {loading ? "Processing Payment..." : `Pay ₹${course.price} via Razorpay`}
+                  {phase === "processing"
+                    ? "Opening Razorpay Checkout..."
+                    : phase === "failed" || phase === "cancelled"
+                    ? `Retry Payment (₹${course.price})`
+                    : `Pay ₹${course.price} via Razorpay`}
                 </span>
                 <span>→</span>
               </button>
 
               <div
                 style={{
-                  marginTop: "16px",
+                  marginTop: "14px",
                   textAlign: "center",
                   fontSize: "11px",
                   color: "#64748b",
                 }}
               >
-                🔒 Payment sirf tab unlock hoga jab Razorpay par successfully capture aur verify ho.
+                🔒 Course unlocks only after server-side Razorpay capture &amp; HMAC signature verification.
               </div>
             </div>
           </div>

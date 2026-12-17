@@ -27,6 +27,7 @@ function formatDate(value) {
 function Dashboard() {
   const [applications, setApplications] = useState([]);
   const [mockInterviews, setMockInterviews] = useState([]);
+  const [purchasedCourses, setPurchasedCourses] = useState([]);
   const [profile, setProfile] = useState(() => readStoredJson("hirehub_profile", null));
   const [user] = useState(() => readStoredJson("hirehub_user", null));
   const [prepProgress] = useState(() => readStoredJson(getInterviewProgressKey(user), {
@@ -52,7 +53,8 @@ function Dashboard() {
       axios.get(`${API}/applications/me`, config),
       axios.get(`${API}/profile/me`, config),
       axios.get(`${API}/mock-interview/history`, config),
-    ]).then(([applicationsResult, profileResult, interviewsResult]) => {
+      axios.get(`${API}/payments/my-purchases`, config),
+    ]).then(([applicationsResult, profileResult, interviewsResult, purchasesResult]) => {
       if (applicationsResult.status === "fulfilled") {
         setApplications(Array.isArray(applicationsResult.value.data.applications)
           ? applicationsResult.value.data.applications
@@ -73,6 +75,14 @@ function Dashboard() {
           : []);
       } else {
         setProgressError("Interview progress could not be refreshed.");
+      }
+
+      if (purchasesResult.status === "fulfilled") {
+        setPurchasedCourses(
+          Array.isArray(purchasesResult.value.data?.entitlements)
+            ? purchasesResult.value.data.entitlements
+            : []
+        );
       }
     }).finally(() => setLoading(false));
   }, []);
@@ -341,6 +351,44 @@ function Dashboard() {
                 <div className="dashboard-inline-empty">
                   No scheduled interviews yet. Keep practicing while applications progress.
                   <Link to="/interview-prep">Practice interview questions →</Link>
+                </div>
+              )}
+            </article>
+
+            <article className="dashboard-panel purchased-courses-panel">
+              <div className="dashboard-panel-heading">
+                <div>
+                  <p className="dashboard-kicker">VERIFIED ENTITLEMENTS</p>
+                  <h2>My purchased courses</h2>
+                </div>
+                <Link to="/interview-prep-advanced" className="dashboard-text-link">Browse courses →</Link>
+              </div>
+              {purchasedCourses.length > 0 ? (
+                <div className="dashboard-application-list">
+                  {purchasedCourses.map((purchase) => (
+                    <div className="dashboard-application-row" key={purchase.paymentId || purchase.courseId}>
+                      <div className="application-company-mark">🎓</div>
+                      <div className="application-main">
+                        <strong>{purchase.courseName || purchase.courseId}</strong>
+                        <span>
+                          {purchase.verifiedEmail} · {purchase.currency || "INR"} {purchase.amountPaid}
+                        </span>
+                      </div>
+                      <Link
+                        to={purchase.courseId === "premium-jobs" ? "/premium-jobs" : "/interview-prep-advanced"}
+                        className="dashboard-status status-selected"
+                        style={{ textDecoration: "none" }}
+                      >
+                        Open →
+                      </Link>
+                      <time>{formatDate(purchase.purchaseDate)}</time>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="dashboard-inline-empty">
+                  No purchased courses yet. Unlock Advanced Prep courses or Premium Jobs for lifetime access.
+                  <Link to="/interview-prep-advanced">Explore Advanced Prep →</Link>
                 </div>
               )}
             </article>

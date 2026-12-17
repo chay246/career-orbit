@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react";
 import axios from "axios";
 import RazorpayCheckout from "../RazorpayCheckout";
-import QrPaymentModal from "../QrPaymentModal";
 import { courseNotesData } from "../../data/courseNotesData";
 import { API } from "../../config/api";
 import {
@@ -110,69 +109,163 @@ const advancedCourses = [
 export default function InterviewPrepAdvanced() {
   const [selectedCourse, setSelectedCourse] = useState(null);
   const [paymentCourse, setPaymentCourse] = useState(null);
-  const [qrPaymentCourse, setQrPaymentCourse] = useState(null);
   const [unlockedCourses, setUnlockedCourses] = useState([]);
+  const [purchasedRecords, setPurchasedRecords] = useState([]);
   const [unlockedViewTab, setUnlockedViewTab] = useState("videos"); // videos | notes | interview | strategy
   const [activeVideoIndex, setActiveVideoIndex] = useState(0);
   const [loading, setLoading] = useState(true);
   const [message, setMessage] = useState("");
+  const [accessDeniedMessage, setAccessDeniedMessage] = useState("");
   const [accessEmail, setAccessEmail] = useState("");
   const [accessId, setAccessId] = useState("");
+  const [verifyCourseId, setVerifyCourseId] = useState("nodejs");
   const [accessLoginBusy, setAccessLoginBusy] = useState(false);
 
-  // Load purchased courses from backend + localStorage
-  useEffect(() => {
-    const loadAccess = async () => {
-      try {
-        const token = localStorage.getItem("hirehub_token");
-        const accessTokens = Object.values(getCourseAccessTokens()).filter(Boolean);
-        const tokens = [...new Set([token, ...accessTokens].filter(Boolean))];
-        if (tokens.length === 0) {
-          setUnlockedCourses([]);
-          return;
-        }
-
-        const accessResults = await Promise.all(
-          tokens.map((accessToken) =>
-            axios
-              .get(`${API}/courses/my-access`, {
-                headers: { Authorization: `Bearer ${accessToken}` },
-              })
-              .then((response) => response.data.courseIds || [])
-              .catch(() => null)
-          )
-        );
-        const loadedIds = accessResults.flatMap((ids) =>
-          Array.isArray(ids) ? ids : []
-        );
-        setUnlockedCourses([...new Set(loadedIds)]);
-        if (accessResults.every((result) => result === null)) {
-          setMessage("Course access could not be loaded. Please sign in again.");
-        }
-      } catch (error) {
-        console.error("Course access could not be loaded.", error);
-        setMessage("Course access could not be loaded. Please try again.");
-      } finally {
-        setLoading(false);
+  const loadAccess = async () => {
+    setLoading(true);
+    try {
+      const token = localStorage.getItem("hirehub_token");
+      const accessTokens = Object.values(getCourseAccessTokens()).filter(Boolean);
+      const tokens = [...new Set([token, ...accessTokens].filter(Boolean))];
+      if (tokens.length === 0) {
+        setUnlockedCourses([]);
+        setPurchasedRecords([]);
+        return;
       }
-    };
 
+      const accessResults = await Promise.all(
+        tokens.map((accessToken) =>
+          axios
+            .get(`${API}/courses/my-courses`, {
+              headers: { Authorization: `Bearer ${accessToken}` },
+            })
+            .then((response) => response.data)
+            .catch(() => null)
+        )
+      );
+
+      const loadedIds = accessResults.flatMap((data) =>
+        Array.isArray(data?.courseIds) ? data.courseIds : []
+      );
+      setUnlockedCourses([...new Set(loadedIds)]);
+
+      if (token) {
+        try {
+          const purchasesRes = await axios.get(`${API}/payments/my-purchases`, {
+            headers: { Authorization: `Bearer ${token}` },
+          });
+          setPurchasedRecords(
+            Array.isArray(purchasesRes.data?.entitlements)
+              ? purchasesRes.data.entitlements
+              : []
+          );
+          if (purchasesRes.data?.email && !accessEmail) {
+            setAccessEmail(purchasesRes.data.email);
+          }
+        } catch {
+          setPurchasedRecords([]);
+        }
+      } else {
+        setPurchasedRecords([]);
+      }
+
+      if (accessResults.every((result) => result === null)) {
+        setMessage("Course access could not be loaded. Please sign in again.");
+      }
+    } catch (error) {
+      console.error("Course access could not be loaded.", error);
+      setMessage("Course access could not be loaded. Please try again.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // Load purchased courses from backend + re-sync on login/logout
+  useEffect(() => {
     loadAccess();
+    window.addEventListener("authChange", loadAccess);
+    window.addEventListener("storage", loadAccess);
+    return () => {
+      window.removeEventListener("authChange", loadAccess);
+      window.removeEventListener("storage", loadAccess);
+    };
   }, []);
+
+  const openCourseVerified = async (course) => {
+    setAccessDeniedMessage("");
+    setMessage("");
+
+    const token =
+      localStorage.getItem("hirehub_token") ||
+      getCourseAccessTokens()[course.id];
+
+    if (!token) {
+      setSelectedCourse(course);
+      return;
+    }
+
+    try {
+      const res = await axios.get(`${API}/courses/${course.id}/access`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (res.data?.hasAccess) {
+        setSelectedCourse(course);
+        setUnlockedViewTab("videos");
+        setActiveVideoIndex(0);
+      } else {
+        setAccessDeniedMessage(
+          `Access denied for ${course.title}. Please purchase using your verified email account.`
+        );
+      }
+    } catch (err) {
+      if (err.response?.status === 403 || err.response?.status === 401) {
+        setAccessDeniedMessage(
+          err.response?.data?.message ||
+            "Access denied. This course is not unlocked for your logged-in email account."
+        );
+        setUnlockedCourses((prev) => prev.filter((id) => id !== course.id));
+      } else {
+        setMessage("Could not verify course entitlement. Please try again.");
+      }
+    }
+  };
 
   const loginWithAccessId = async (event) => {
     event.preventDefault();
     setAccessLoginBusy(true);
     setMessage("");
+    setAccessDeniedMessage("");
 
     try {
+      const userJwt = localStorage.getItem("hirehub_token");
+      if (userJwt) {
+        const { data } = await axios.post(
+          `${API}/payments/verify-access-token`,
+          {
+            courseId: verifyCourseId,
+            accessToken: accessId.trim(),
+          },
+          { headers: { Authorization: `Bearer ${userJwt}` } }
+        );
+        const course = advancedCourses.find((item) => item.id === data.courseId);
+        await loadAccess();
+        if (course) {
+          setSelectedCourse(course);
+          setUnlockedViewTab("videos");
+          setActiveVideoIndex(0);
+        }
+        setMessage(`Purchase access token verified for ${data.verifiedEmail}.`);
+        return;
+      }
+
       const { data } = await axios.post(`${API}/courses/access-login`, {
         email: accessEmail.trim().toLowerCase(),
         accessId: accessId.trim(),
+        courseId: verifyCourseId,
       });
       const course = advancedCourses.find((item) => item.id === data.courseId);
       if (!course) {
-        setMessage("This Access ID belongs to Premium Jobs. Open that page to use it.");
+        setMessage("This Access Token belongs to Premium Jobs. Open that page to use it.");
         return;
       }
 
@@ -183,28 +276,28 @@ export default function InterviewPrepAdvanced() {
       setSelectedCourse(course);
       setUnlockedViewTab("videos");
       setActiveVideoIndex(0);
-      setMessage("Access verified. Your purchased course is ready to review.");
+      setMessage("Access verified. Your purchased course is ready.");
     } catch (error) {
-      setMessage(
+      const errMsg =
         error.response?.data?.message ||
-          "Could not verify the email and access ID. Please try again."
-      );
+        "Access denied. Email or Purchase Access Token is invalid.";
+      if (error.response?.status === 403 || error.response?.status === 401) {
+        setAccessDeniedMessage(errMsg);
+      } else {
+        setMessage(errMsg);
+      }
     } finally {
       setAccessLoginBusy(false);
     }
   };
 
-  const unlockCourse = (course) => {
+  const unlockCourse = async (course) => {
     if (!course) return;
-    setUnlockedCourses((prev) =>
-      prev.includes(course.id) ? prev : [...prev, course.id]
-    );
+    await loadAccess();
     setMessage(
-      `🎉 ${course.title} unlocked successfully! Lifetime access is now active.`
+      `🎉 ${course.title} payment verified! Lifetime access is now tied to your email account.`
     );
-    setSelectedCourse(course);
-    setUnlockedViewTab("videos");
-    setActiveVideoIndex(0);
+    await openCourseVerified(course);
   };
 
   return (
@@ -231,23 +324,117 @@ export default function InterviewPrepAdvanced() {
         </div>
       )}
 
+      {accessDeniedMessage && (
+        <div
+          className="courses-message-banner"
+          role="alert"
+          style={{
+            background: "rgba(127, 29, 29, 0.35)",
+            border: "1px solid #ef4444",
+            color: "#fecaca",
+          }}
+        >
+          🚫 <strong>Access Denied:</strong> {accessDeniedMessage}
+        </div>
+      )}
+
+      {purchasedRecords.length > 0 && (
+        <div
+          style={{
+            marginBottom: "28px",
+            padding: "20px 24px",
+            borderRadius: "16px",
+            background: "#13182e",
+            border: "1px solid #2b3868",
+          }}
+        >
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "14px", flexWrap: "wrap", gap: "8px" }}>
+            <h2 style={{ margin: 0, fontSize: "18px", color: "#fff" }}>
+              🎓 My Purchased Courses ({purchasedRecords.length})
+            </h2>
+            <span style={{ fontSize: "12px", color: "#34d399", fontWeight: 700 }}>
+              ✓ Email-Verified Lifetime Access
+            </span>
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: "12px" }}>
+            {purchasedRecords.map((item) => {
+              const matchedCourse = advancedCourses.find((c) => c.id === item.courseId);
+              return (
+                <div
+                  key={item.paymentId || item.courseId}
+                  style={{
+                    padding: "14px 16px",
+                    borderRadius: "12px",
+                    background: "#1a203d",
+                    border: "1px solid #354275",
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: "6px",
+                  }}
+                >
+                  <strong style={{ color: "#fff", fontSize: "15px" }}>
+                    {item.courseName || matchedCourse?.title || item.courseId}
+                  </strong>
+                  <span style={{ fontSize: "12px", color: "#94a3b8" }}>
+                    Verified Email: {item.verifiedEmail}
+                  </span>
+                  <span style={{ fontSize: "12px", color: "#cbd5e1" }}>
+                    Paid: {item.currency || "INR"} {item.amountPaid} • {new Date(item.purchaseDate).toLocaleDateString("en-IN")}
+                  </span>
+                  <span style={{ fontSize: "11px", color: "#7dd3fc" }}>
+                    Ref: {item.paymentId}
+                  </span>
+                  {matchedCourse && (
+                    <button
+                      type="button"
+                      className="course-action unlocked-action"
+                      style={{ marginTop: "8px" }}
+                      onClick={() => openCourseVerified(matchedCourse)}
+                    >
+                      Open Course →
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       <form className="course-access-login" onSubmit={loginWithAccessId}>
         <div>
-          <h2>Already purchased? Open your course</h2>
-          <p>Use the purchase email and the Course Access ID you received after payment.</p>
+          <h2>Verify Purchase Access Token</h2>
+          <p>
+            Signed-in users unlock courses automatically via email. You can also verify a Purchase Access Token (linked strictly to your logged-in email).
+          </p>
         </div>
         <label>
-          Purchase email
-          <input
-            type="email"
-            autoComplete="email"
-            value={accessEmail}
-            onChange={(event) => setAccessEmail(event.target.value)}
-            required
-          />
+          Course
+          <select
+            value={verifyCourseId}
+            onChange={(event) => setVerifyCourseId(event.target.value)}
+          >
+            {advancedCourses.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.title}
+              </option>
+            ))}
+          </select>
         </label>
+        {!localStorage.getItem("hirehub_token") && (
+          <label>
+            Purchase email
+            <input
+              type="email"
+              autoComplete="email"
+              value={accessEmail}
+              onChange={(event) => setAccessEmail(event.target.value)}
+              required
+            />
+          </label>
+        )}
         <label>
-          Course Access ID
+          Purchase Access Token
           <input
             type="text"
             autoComplete="off"
@@ -258,7 +445,7 @@ export default function InterviewPrepAdvanced() {
           />
         </label>
         <button type="submit" disabled={accessLoginBusy}>
-          {accessLoginBusy ? "Verifying..." : "Review my course"}
+          {accessLoginBusy ? "Verifying..." : "Verify & Open Course"}
         </button>
       </form>
 
@@ -297,12 +484,7 @@ export default function InterviewPrepAdvanced() {
               {unlocked ? (
                 <button
                   className="course-action unlocked-action"
-                  onClick={() => {
-                    setSelectedCourse(course);
-                    setUnlockedViewTab("videos");
-                    setActiveVideoIndex(0);
-                    setMessage("");
-                  }}
+                  onClick={() => openCourseVerified(course)}
                 >
                   🎥 Open Course (Videos & Notes) →
                 </button>
@@ -325,17 +507,7 @@ export default function InterviewPrepAdvanced() {
                       setMessage("");
                     }}
                   >
-                    ⚡ Card / Razorpay (₹{course.price})
-                  </button>
-                  <button
-                    className="course-action qr-unlock-btn"
-                    onClick={() => {
-                      setSelectedCourse(null);
-                      setQrPaymentCourse(course);
-                      setMessage("");
-                    }}
-                  >
-                    📱 UPI QR (₹{course.price})
+                    ⚡ Buy Course — ₹{course.price} (UPI / Card)
                   </button>
                 </div>
               )}
@@ -604,22 +776,12 @@ export default function InterviewPrepAdvanced() {
                         setPaymentCourse(c);
                       }}
                     >
-                      ⚡ Pay by Card / Razorpay
-                    </button>
-                    <button
-                      className="course-action qr-unlock-btn"
-                      onClick={() => {
-                        const c = selectedCourse;
-                        setSelectedCourse(null);
-                        setQrPaymentCourse(c);
-                      }}
-                    >
-                      📱 Pay by UPI QR (UTR verify)
+                      ⚡ Buy Course via Razorpay (UPI / QR / Card)
                     </button>
                   </div>
 
                   <small>
-                    Card payment unlocks instantly. UPI QR is verified by admin after you submit the UTR/screenshot. Access is tied to your email permanently.
+                    Unlocks immediately after server-side Razorpay signature &amp; capture verification. Lifetime access is permanently tied to your verified email.
                   </small>
                 </div>
               </>
@@ -634,20 +796,9 @@ export default function InterviewPrepAdvanced() {
           course={paymentCourse}
           onClose={() => setPaymentCourse(null)}
           onSuccess={() => {
+            const c = paymentCourse;
             setPaymentCourse(null);
-            unlockCourse(paymentCourse);
-          }}
-        />
-      )}
-
-      {/* UPI QR PAYMENT + ADMIN VERIFICATION MODAL */}
-      {qrPaymentCourse && (
-        <QrPaymentModal
-          course={qrPaymentCourse}
-          onClose={() => setQrPaymentCourse(null)}
-          onSuccess={() => {
-            setQrPaymentCourse(null);
-            unlockCourse(qrPaymentCourse);
+            unlockCourse(c);
           }}
         />
       )}
