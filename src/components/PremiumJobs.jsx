@@ -393,6 +393,9 @@ export default function PremiumJobs() {
                   required
                 />
               </label>
+              <p style={{ fontSize: "12px", color: "#475569", marginTop: "12px", maxWidth: "520px", marginInline: "auto" }}>
+                <strong>Test Mode Note:</strong> Do not scan Test QRs with real GPay/PhonePe (they show &ldquo;UPI ID is invalid&rdquo;). Inside Razorpay Checkout, choose <strong>UPI → Enter UPI ID</strong> and enter <code>success@razorpay</code> (or use Card/Netbanking).
+              </p>
               <button
                 onClick={handlePay}
                 disabled={paying}

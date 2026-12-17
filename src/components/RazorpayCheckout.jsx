@@ -700,16 +700,24 @@ export default function RazorpayCheckout({ course, onSuccess, onClose }) {
                 <div
                   style={{
                     marginBottom: "14px",
-                    padding: "9px 12px",
+                    padding: "11px 13px",
                     borderRadius: "10px",
-                    background: "rgba(56, 189, 248, 0.08)",
-                    border: "1px solid rgba(56, 189, 248, 0.25)",
+                    background: "rgba(56, 189, 248, 0.09)",
+                    border: "1px solid rgba(56, 189, 248, 0.3)",
                     fontSize: "11.5px",
                     color: "#bae6fd",
-                    lineHeight: 1.45,
+                    lineHeight: 1.5,
                   }}
                 >
-                  <strong>Razorpay Test Mode:</strong> Dynamic UPI QR/Intent opens inside Razorpay Checkout when enabled on your account. For test UPI payments, use <code>success@razorpay</code> or Razorpay test cards.
+                  <div>
+                    <strong>⚠️ Razorpay Test Mode Active (<code>rzp_test_...</code>):</strong>
+                  </div>
+                  <div style={{ marginTop: "4px" }}>
+                    Do <strong>not</strong> scan the Test QR with real GPay/PhonePe (real UPI apps show <em>&ldquo;UPI ID is invalid&rdquo;</em> for Test Mode QRs).
+                  </div>
+                  <div style={{ marginTop: "4px" }}>
+                    In Razorpay Checkout, select <strong>UPI → Enter UPI ID</strong> and use <code>success@razorpay</code> (or select <strong>Card / Netbanking → Success</strong>). Real phone QR scanning works in <strong>Live Mode (<code>rzp_live_...</code>)</strong>.
+                  </div>
                 </div>
               )}
 
